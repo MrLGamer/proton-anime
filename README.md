@@ -72,7 +72,7 @@ only tested through Steam on an Ayn Odin 3.
 | Arknights: Endfield        | Steam                       | ✅ | — |
 | Punishing: Gray Raven      | Steam                       | 🧪 | test pending |
 | Duet Night Abyss           | Steam                       | 🧪 | test pending |
-| Neverness to Everness      | Steam                       | ❌ | game doesn't boot |
+| Neverness to Everness      | Steam                       | ✅ | — |
 | Infinity Nikki             | Steam                       | 🧪 | test pending |
 | Tower of Fantasy           | Steam                       | 🧪 | test pending |
 | Goddess of Victory: NIKKE  | X                           | ❌ | no platform for testing available |
