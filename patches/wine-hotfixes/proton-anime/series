@@ -61,3 +61,4 @@ endfield/0002-HACK-winex11-Detect-the-Epic-Games-install-of-the-Endfield-launche
 endfield/0003-HACK-winex11-Keep-the-Endfield-launcher-s-ARGB-visual-through-layered-attribute-changes.patch
 arm64/0006-ntdll-Reject-addresses-outside-user-space-in-RtlIsEcCode.patch
 arm64/0007-HACK-ntdll-Always-load-the-system-ucrtbase-in-ARM64EC-processes.patch
+arm64/0008-ntdll-Report-executable-data-section-views-to-the-ARM64EC-emulator.patch
