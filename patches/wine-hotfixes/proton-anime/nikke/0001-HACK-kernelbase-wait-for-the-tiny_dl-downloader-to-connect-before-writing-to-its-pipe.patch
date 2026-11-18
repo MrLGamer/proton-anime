@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MrLGamer <mrlgam3r@gmail.com>
+Date: Wed, 18 Nov 2026 23:06:51 +0100
+Subject: [PATCH] HACK: kernelbase: wait for the tiny_dl downloader to connect before writing to its pipe
+
+The NIKKE installer writes its commands before the slow-starting
+downloader has connected, so those writes now wait for it instead of failing.
+---
+ dlls/kernelbase/file.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/dlls/kernelbase/file.c b/dlls/kernelbase/file.c
+--- a/dlls/kernelbase/file.c
++++ b/dlls/kernelbase/file.c
+@@ -4078,6 +4078,18 @@
+ 
+     status = NtWriteFile( file, event, NULL, cvalue, piosb, buffer, count, poffset, NULL );
+ 
++    if (status == STATUS_PIPE_LISTENING && !overlapped && GetModuleHandleW( L"VersionServiceProxy.dll" ))
++    {
++        ULONGLONG deadline = GetTickCount64() + 5000;
++
++        FIXME( "HACK: waiting for the tiny_dl downloader to connect to pipe %p.\n", file );
++        do
++        {
++            Sleep( 10 );
++            status = NtWriteFile( file, event, NULL, cvalue, piosb, buffer, count, poffset, NULL );
++        } while (status == STATUS_PIPE_LISTENING && GetTickCount64() < deadline);
++    }
++
+     if (status == STATUS_PENDING && !overlapped)
+     {
+         WaitForSingleObject( file, INFINITE );
+-- 
+2.51.0
+
