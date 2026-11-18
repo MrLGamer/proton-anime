@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MrLGamer <mrlgam3r@gmail.com>
+Date: Wed, 18 Nov 2026 19:30:00 +0100
+Subject: [PATCH] HACK: ntdll: Always load the system ucrtbase in ARM64EC processes.
+
+Windows always uses the system UCRT, and app-local x64 copies like NTE's crash ARM64EC modules such as DXVK.
+---
+ dlls/ntdll/loader.c |   12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -3735,6 +3735,18 @@
+         status = find_apiset_dll( libname, &fullname );
+         if (status == STATUS_DLL_NOT_FOUND) return status;
+ 
++#ifdef __arm64ec__
++        if (status && !wcsicmp( libname, L"ucrtbase.dll" ))
++        {
++            if (!(fullname = RtlAllocateHeap( GetProcessHeap(), 0,
++                                              sizeof(system_dir) + wcslen( libname ) * sizeof(WCHAR) )))
++                return STATUS_NO_MEMORY;
++            wcscpy( fullname, system_dir );
++            wcscat( fullname, libname );
++            status = STATUS_SUCCESS;
++        }
++#endif
++
+         if (status)
+         {
+             status = find_actctx_dll( libname, &fullname );
+-- 
+2.51.0
