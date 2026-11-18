@@ -69,10 +69,21 @@ def _is_wuwa_game(exe_dir):
         exe_dir = os.path.dirname(exe_dir)
     return False
 
-# Fill in UMU_ID for direct umu launches of known games so their protonfix
-# runs. Must happen before the protonfixes import resolves umu-default.
+# Steam gives non-Steam shortcuts app IDs with the top bit set
+def _is_steam_shortcut():
+    if "UMU_ID" in os.environ:
+        return False
+    try:
+        return int(os.environ.get("SteamAppId", "")) >= 0x80000000
+    except ValueError:
+        return False
+
+# Pick the umu protonfix of known games for direct umu launches (UMU_ID) and
+# Steam shortcuts (PROTONFIXES_GAME_ID, as UMU_ID would mark them as umu
+# launches). Must happen before the protonfixes import resolves the game ID.
 def _route_umu_id():
-    if os.environ.get("UMU_ID") != "umu-default" or len(sys.argv) < 3:
+    umu_launch = os.environ.get("UMU_ID") == "umu-default"
+    if not (umu_launch or _is_steam_shortcut()) or len(sys.argv) < 3:
         return
     exe = sys.argv[2].split(os.sep)[-1]
     umu_id = {
@@ -92,8 +103,10 @@ def _route_umu_id():
             umu_id = "umu-zenlesszonezero"
         elif _is_kuro_launcher(exe_dir):
             umu_id = "umu-3513350"
-    if umu_id:
+    if umu_id and umu_launch:
         os.environ["UMU_ID"] = umu_id
+    elif umu_id:
+        os.environ.setdefault("PROTONFIXES_GAME_ID", umu_id)
 
 _route_umu_id()
 
