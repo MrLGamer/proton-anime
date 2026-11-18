@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MrLGamer <mrlgam3r@gmail.com>
+Date: Wed, 18 Nov 2026 23:07:03 +0100
+Subject: [PATCH] protonfixes: let Proton pick the gamefix of Steam shortcuts
+
+Steam shortcuts only carry a random app ID, so take the gamefix ID from
+PROTONFIXES_GAME_ID when Proton recognized the game by its executable.
+---
+ fix.py | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/fix.py b/fix.py
+index df22d03c..43da5db0 100644
+--- a/fix.py
++++ b/fix.py
+@@ -20,6 +20,8 @@ def get_game_id() -> str:
+     """Trys to return the game id from environment variables"""
+     if 'UMU_ID' in os.environ:
+         return os.environ['UMU_ID']
++    if 'PROTONFIXES_GAME_ID' in os.environ:
++        return os.environ['PROTONFIXES_GAME_ID']
+     if 'SteamAppId' in os.environ:
+         return os.environ['SteamAppId']
+     if 'SteamGameId' in os.environ:
+@@ -33,7 +35,7 @@ def get_game_id() -> str:
+ 
+ def get_game_title(database: str) -> str:
+     """Get the game name from the local umu database"""
+-    umu_id = os.environ['UMU_ID']
++    umu_id = get_game_id()
+     store = os.environ.get('STORE') or 'none'
+     title = 'UNKNOWN'
+ 
+@@ -57,7 +59,7 @@ def get_game_title(database: str) -> str:
+ @lru_cache
+ def get_game_name() -> str:
+     """Tries to return the game name from environment variables"""
+-    if os.environ.get('UMU_ID'):
++    if os.environ.get('UMU_ID') or os.environ.get('PROTONFIXES_GAME_ID'):
+         database = f'{os.path.dirname(os.path.abspath(__file__))}/umu-database.csv'
+         return get_game_title(database)
+ 
+-- 
+2.51.0
+
