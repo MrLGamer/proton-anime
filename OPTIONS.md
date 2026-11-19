@@ -27,6 +27,7 @@ Useful launch options (set in Steam launch options or the environment):
 | `wayland`             | `PROTON_USE_WAYLAND` / `PROTON_ENABLE_WAYLAND` | Enable the Wayland driver. |
 |                       | `PROTON_ENABLE_HDR`            | Enable HDR (requires HDR-capable compositor, game and monitor). Does not enable Wayland; outside gamescope combine with `PROTON_ENABLE_WAYLAND=1`. |
 | `wow64`               | `PROTON_USE_WOW64`             | Enable wow64. |
+|                       | `PROTON_HIDE_STEAM`            | Start the game the way umu does, without Proton's `steam.exe`, the Steam client bridge and Steam's app and user variables, for games that change behaviour when they detect Steam. |
 
 For the full list of options see [`proton`](proton) and the
 [GE-Proton README](https://github.com/GloriousEggroll/proton-ge-custom#options).
