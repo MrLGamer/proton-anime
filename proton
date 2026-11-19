@@ -3169,7 +3169,14 @@ class Session:
 
     def run(self):
         umu_without_steam = "UMU_ID" in os.environ and os.environ.get("UMU_USE_STEAM") != "1"
-        if umu_without_steam:
+        # Start like umu does, for games that change behaviour when they detect Steam
+        hide_steam = nonzero(os.environ.get("PROTON_HIDE_STEAM", "0"))
+        if hide_steam:
+            for var in ("SteamAppId", "SteamGameId", "SteamClientLaunch", "SteamEnv",
+                        "SteamUser", "SteamAppUser", "Steam3Master"):
+                self.env.pop(var, None)
+        without_steam = umu_without_steam or hide_steam
+        if without_steam:
             append_to_env_str(self.env, "WINEDLLOVERRIDES", "lsteamclient=d", ";")
 
         unlock_hsr_fps()
@@ -3199,7 +3206,7 @@ class Session:
         # Prevent this warning for non-steam games:
         # [S_API FAIL] SteamAPI_Init() failed; no appID found.
         # Either launch the game from Steam, or put the file steam_appid.txt containing the correct appID in your game folder.
-        elif umu_without_steam:
+        elif without_steam:
             if len(sys.argv) >= 3 and sys.argv[2].startswith('/'):
                 log(sys.argv[2])
                 log("Executable is a unix path, launching with 'umu.exe'.")
