@@ -2130,9 +2130,14 @@ fex_application_profiles = {
 
 # FEX overrides by executable name, for games without a fixed Steam app ID.
 # Multiblock deadlocks Genshin's asset loader on the warning screen.
+# Chromium processes JIT their own code, so they almost never hit the disk cache, yet each
+# one loads the whole cache index into memory and fills the cache with code the game can't use.
 fex_executable_profiles = {
     "GenshinImpact.exe": {"Multiblock": "0"},
     "YuanShen.exe": {"Multiblock": "0"},
+    "HYP.exe": {"DiskCache": "0"},
+    "HYPHelper.exe": {"DiskCache": "0"},
+    "ZFGameBrowser.exe": {"DiskCache": "0"},
 }
 
 def get_current_cpu_affinity():
@@ -2529,6 +2534,10 @@ class Session:
             "Config": {},
             "ThunksDB": {}
         }
+
+        # Set here instead of in the environment, which would win over fex_executable_profiles.
+        if "FEX_DISKCACHE" not in self.env:
+            app_config["Config"]["DiskCache"] = "1"
 
         # appinfo based environment variable as default
         try:
@@ -3245,7 +3254,6 @@ class Session:
         append_to_env_str(self.env, "WINEDLLOVERRIDES", s, ";")
 
         if platform.machine() == 'aarch64':
-            self.env.setdefault("FEX_DISKCACHE", "1")
             # .NET's W^X writes code through a second RW mapping of the same pages, which
             # FEX's code tracking misses. Kuro's launcher spins forever in its prestub.
             self.env.setdefault("DOTNET_EnableWriteXorExecute", "0")
@@ -3267,6 +3275,8 @@ class Session:
                 with open(g_compatdata.fex_config_file, 'w') as f:
                     f.write(json.dumps(app_config, indent=2))
                 self.env['FEX_APP_CONFIG'] = g_compatdata.fex_config_file
+            else:
+                self.env.setdefault("FEX_DISKCACHE", "1")
 
             self.env["FEX_APP_CONFIG_LOCATION"] = os.path.join(g_proton.dist_dir, "share/fex-emu/")
 
