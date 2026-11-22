@@ -2128,6 +2128,13 @@ fex_application_profiles = {
     }
 }
 
+# FEX overrides by executable name, for games without a fixed Steam app ID.
+# Multiblock deadlocks Genshin's asset loader on the warning screen.
+fex_executable_profiles = {
+    "GenshinImpact.exe": {"Multiblock": "0"},
+    "YuanShen.exe": {"Multiblock": "0"},
+}
+
 def get_current_cpu_affinity():
     try:
         affinity = os.sched_getaffinity(0)
@@ -2545,9 +2552,10 @@ class Session:
         if "PROTON_LOG" in self.env:
             app_config["Config"]["SilentLog"] = "0" if self.log_enabled_for("fex", True) else "1"
 
+        app_config["AppOverrides"] = dict(fex_executable_profiles)
         if "SteamGameId" in os.environ and os.environ["SteamGameId"] in fex_application_profiles:
             try:
-                app_config["AppOverrides"] = fex_application_profiles[os.environ["SteamGameId"]]
+                app_config["AppOverrides"].update(fex_application_profiles[os.environ["SteamGameId"]])
             except (KeyError, ValueError):
                 pass
 
