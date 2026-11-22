@@ -2122,6 +2122,8 @@ fex_executable_profiles = {
     "YuanShen.exe": {"Multiblock": "0"},
     "HYP.exe": {"DiskCache": "0"},
     "HYPHelper.exe": {"DiskCache": "0"},
+    "HYPWorker.exe": {"DiskCache": "0"},
+    "HYSafeMode.exe": {"DiskCache": "0"},
     "ZFGameBrowser.exe": {"DiskCache": "0"},
 }
 
