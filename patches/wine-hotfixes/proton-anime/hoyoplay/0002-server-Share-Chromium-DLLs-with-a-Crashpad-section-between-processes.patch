@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MrLGamer <mrlgam3r@gmail.com>
+Date: Sun, 22 Nov 2026 15:10:00 +0100
+Subject: [PATCH] server: Share Chromium DLLs with a Crashpad section between processes.
+
+CEF builds like HoYoPlay's libcef.dll and the games' zf_cef.dll get the same shared layout as Kuro's WebView2 DLLs, so their helper processes stop each reading a private copy.
+---
+ server/mapping.c |   12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+--- a/server/mapping.c
++++ b/server/mapping.c
+@@ -664,6 +664,15 @@
+     return 0;
+ }
+ 
++static int has_crashpad_section( IMAGE_SECTION_HEADER *sec, unsigned int nb_sec )
++{
++    unsigned int i;
++
++    for (i = 0; i < nb_sec; i++)
++        if (!memcmp( sec[i].Name, "CPADinfo", IMAGE_SIZEOF_SHORT_NAME )) return 1;
++    return 0;
++}
++
+ /* Chromium's DLLs have sections that can't be mmapped from the file, so every process
+  * reads its own private copy of them. Lay those images out once and share the pages. */
+ static int needs_image_layout( struct mapping *mapping, IMAGE_SECTION_HEADER *sec, unsigned int nb_sec )
+@@ -673,7 +682,8 @@
+     unsigned int i;
+ 
+     if (mapping->image.image_flags & IMAGE_FLAGS_ImageMappedFlat) return 0;
+-    if (!current || !is_kuro_webview_process( current->process )) return 0;
++    if (!has_crashpad_section( sec, nb_sec ) &&
++        (!current || !is_kuro_webview_process( current->process ))) return 0;
+ 
+     for (i = 0; i < nb_sec; i++)
+     {
+-- 
+2.51.0
