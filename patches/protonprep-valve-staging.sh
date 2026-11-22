@@ -70,6 +70,13 @@ apply_patch_series() {
     apply_all_in_dir "../patches/vkd3d-proton/"
     popd
 
+    pushd FEX
+    git reset --hard HEAD
+    git clean -xdf
+    echo "FEX: give 32-bit and 64-bit processes the same disk cache directory"
+    apply_all_in_dir "../patches/fex/"
+    popd
+
     pushd dxvk-nvapi
     git reset --hard HEAD
     git clean -xdf

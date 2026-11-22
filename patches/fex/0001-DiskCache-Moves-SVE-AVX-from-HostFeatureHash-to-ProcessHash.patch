@@ -1,0 +1,512 @@
+From 683909e877fc745c36bbbb929b24fc0a751ed22c Mon Sep 17 00:00:00 2001
+From: Ryan Houdek <Sonicadvance1@gmail.com>
+Date: Thu, 5 Nov 2026 13:28:51 -0800
+Subject: [PATCH] DiskCache: Moves SVE/AVX from HostFeatureHash to ProcessHash
+
+Annoyingly these are technically host features but they end up being
+process feature hash bits because they change between Linux, wow64, and
+arm64ec.
+
+This now makes the HostFeaturesHash match between the three which is
+what we want. While the process feature bits change between them.
+
+Adds an info log to the DiskCache startup for confirmation.
+
+(cherry picked from commit 36aec0d54dc68fb0e034385b229ff6000e151eb8, FormatVersion set to 40)
+---
+ .../Core/ArchHelpers/Arm64Emitter.cpp         | 16 +++++-----
+ FEXCore/Source/Interface/Core/CPUID.cpp       |  2 +-
+ FEXCore/Source/Interface/Core/Core.cpp        |  8 ++---
+ FEXCore/Source/Interface/Core/DiskCache.cpp   |  6 ++++
+ FEXCore/Source/Interface/Core/DiskCache.h     |  2 +-
+ FEXCore/Source/Interface/Core/Frontend.cpp    |  4 +--
+ FEXCore/Source/Interface/Core/JIT/JIT.cpp     |  6 ++--
+ .../Interface/Core/OpcodeDispatcher.cpp       |  4 +--
+ .../Source/Interface/Core/OpcodeDispatcher.h  |  4 +--
+ .../Core/OpcodeDispatcher/AVX_128.cpp         |  6 ++--
+ .../Core/OpcodeDispatcher/Crypto.cpp          |  2 +-
+ .../Core/OpcodeDispatcher/Vector.cpp          |  4 +--
+ FEXCore/include/FEXCore/Core/HostFeatures.h   | 30 +++++++++++++++----
+ Source/Common/HostFeatures.cpp                | 22 +++++++-------
+ .../Tools/FEXInterpreter/FEXInterpreter.cpp   |  4 +--
+ .../TestHarnessRunner/TestHarnessRunner.cpp   |  4 +--
+ Source/Windows/Common/CPUFeatures.cpp         |  6 ++--
+ 17 files changed, 77 insertions(+), 53 deletions(-)
+
+diff --git a/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp b/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
+index 3ebadb5aa..12b81445d 100644
+--- a/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
++++ b/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
+@@ -665,11 +665,11 @@ void Arm64Emitter::FillSpecialRegs(ARMEmitter::Register TmpReg, ARMEmitter::Regi
+     // We don't bother spilling these in SpillStaticRegs,
+     // since all that matters is we restore them on a fill.
+     // It's not a concern if they get trounced by something else.
+-    if (EmitterCTX->HostFeatures.SupportsSVE256) {
++    if (EmitterCTX->HostFeatures.SupportsSVE256()) {
+       ptrue(ARMEmitter::SubRegSize::i8Bit, PRED_TMP_32B, ARMEmitter::PredicatePattern::SVE_VL32);
+     }
+ 
+-    if (EmitterCTX->HostFeatures.SupportsSVE128) {
++    if (EmitterCTX->HostFeatures.SupportsSVE128()) {
+       ptrue(ARMEmitter::SubRegSize::i8Bit, PRED_TMP_16B, ARMEmitter::PredicatePattern::SVE_VL16);
+     }
+ 
+@@ -739,7 +739,7 @@ void Arm64Emitter::SpillStaticRegs(ARMEmitter::Register TmpReg, SpillStaticRegOp
+   }
+ 
+   if (Options.FPRs) {
+-    if (EmitterCTX->HostFeatures.SupportsAVX && EmitterCTX->HostFeatures.SupportsSVE256) {
++    if (EmitterCTX->HostFeatures.SupportsAVX() && EmitterCTX->HostFeatures.SupportsSVE256()) {
+       for (size_t i = 0; i < StaticFPRegisters.size(); i++) {
+         const auto Reg = StaticFPRegisters[i];
+ 
+@@ -826,7 +826,7 @@ void Arm64Emitter::FillStaticRegs(FillStaticRegOptions Options) {
+   FillSpecialRegs(TmpReg, TmpReg2, {.SetFIZ = true, .SetPredRegs = Options.FPRs});
+ 
+   if (Options.FPRs) {
+-    if (EmitterCTX->HostFeatures.SupportsAVX && EmitterCTX->HostFeatures.SupportsSVE256) {
++    if (EmitterCTX->HostFeatures.SupportsAVX() && EmitterCTX->HostFeatures.SupportsSVE256()) {
+       for (size_t i = 0; i < StaticFPRegisters.size(); i++) {
+         const auto Reg = StaticFPRegisters[i];
+         if (((1U << Reg.Idx()) & Options.FPRFillMask) != 0) {
+@@ -990,7 +990,7 @@ void Arm64Emitter::PopGeneralRegisters(std::span<const ARMEmitter::Register> Reg
+ }
+ 
+ size_t Arm64Emitter::PushDynamicRegs(ARMEmitter::Register TmpReg) {
+-  const auto CanUseSVE256 = EmitterCTX->HostFeatures.SupportsSVE256;
++  const auto CanUseSVE256 = EmitterCTX->HostFeatures.SupportsSVE256();
+   const auto GPRSize = GeneralRegistersNotPreserved.size() * Core::CPUState::GPR_REG_SIZE;
+   const auto FPRRegSize = CanUseSVE256 ? 32 : 16;
+   const auto FPRSize = GeneralFPRegisters.size() * FPRRegSize;
+@@ -1013,7 +1013,7 @@ size_t Arm64Emitter::PushDynamicRegs(ARMEmitter::Register TmpReg) {
+ }
+ 
+ void Arm64Emitter::PopDynamicRegs() {
+-  const auto CanUseSVE256 = EmitterCTX->HostFeatures.SupportsSVE256;
++  const auto CanUseSVE256 = EmitterCTX->HostFeatures.SupportsSVE256();
+ 
+   // Pop vectors first
+   PopVectorRegisters(CanUseSVE256, GeneralFPRegisters);
+@@ -1023,7 +1023,7 @@ void Arm64Emitter::PopDynamicRegs() {
+ }
+ 
+ size_t Arm64Emitter::SpillForPreserveAllABICall(ARMEmitter::Register TmpReg, bool FPRs) {
+-  const auto CanUseSVE256 = EmitterCTX->HostFeatures.SupportsSVE256;
++  const auto CanUseSVE256 = EmitterCTX->HostFeatures.SupportsSVE256();
+   const auto FPRRegSize = CanUseSVE256 ? 32 : 16;
+ 
+   std::span<const ARMEmitter::Register> DynamicGPRs {};
+@@ -1078,7 +1078,7 @@ size_t Arm64Emitter::SpillForPreserveAllABICall(ARMEmitter::Register TmpReg, boo
+ }
+ 
+ void Arm64Emitter::FillForPreserveAllABICall(bool FPRs) {
+-  const auto CanUseSVE256 = EmitterCTX->HostFeatures.SupportsSVE256;
++  const auto CanUseSVE256 = EmitterCTX->HostFeatures.SupportsSVE256();
+ 
+   std::span<const ARMEmitter::Register> DynamicGPRs {};
+   std::span<const ARMEmitter::VRegister> DynamicFPRs {};
+diff --git a/FEXCore/Source/Interface/Core/CPUID.cpp b/FEXCore/Source/Interface/Core/CPUID.cpp
+index 6d97080c8..489362c7d 100644
+--- a/FEXCore/Source/Interface/Core/CPUID.cpp
++++ b/FEXCore/Source/Interface/Core/CPUID.cpp
+@@ -443,7 +443,7 @@ void CPUIDEmu::SetupHostHybridFlag() {}
+ 
+ 
+ void CPUIDEmu::SetupFeatures() {
+-  if (CTX->HostFeatures.SupportsAVX) {
++  if (CTX->HostFeatures.SupportsAVX()) {
+     XCR0 |= XCR0_AVX;
+   }
+ 
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 63280a42a..e956b4ad6 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -264,8 +264,8 @@ uint32_t ContextImpl::ReconstructCompactedEFLAGS(FEXCore::Core::InternalThreadSt
+ void ContextImpl::ReconstructXMMRegisters(const FEXCore::Core::InternalThreadState* Thread, __uint128_t* XMM_Low, __uint128_t* YMM_High) {
+   const size_t MaximumRegisters = Config.Is64BitMode ? FEXCore::Core::CPUState::NUM_XMMS : 8;
+ 
+-  if (YMM_High != nullptr && HostFeatures.SupportsAVX) {
+-    const bool SupportsConvergedRegisters = HostFeatures.SupportsSVE256;
++  if (YMM_High != nullptr && HostFeatures.SupportsAVX()) {
++    const bool SupportsConvergedRegisters = HostFeatures.SupportsSVE256();
+ 
+     if (SupportsConvergedRegisters) {
+       ///< Output wants to de-interleave
+@@ -288,8 +288,8 @@ void ContextImpl::ReconstructXMMRegisters(const FEXCore::Core::InternalThreadSta
+ 
+ void ContextImpl::SetXMMRegistersFromState(FEXCore::Core::InternalThreadState* Thread, const __uint128_t* XMM_Low, const __uint128_t* YMM_High) {
+   const size_t MaximumRegisters = Config.Is64BitMode ? FEXCore::Core::CPUState::NUM_XMMS : 8;
+-  if (YMM_High != nullptr && HostFeatures.SupportsAVX) {
+-    const bool SupportsConvergedRegisters = HostFeatures.SupportsSVE256;
++  if (YMM_High != nullptr && HostFeatures.SupportsAVX()) {
++    const bool SupportsConvergedRegisters = HostFeatures.SupportsSVE256();
+ 
+     if (SupportsConvergedRegisters) {
+       ///< Output wants to de-interleave
+diff --git a/FEXCore/Source/Interface/Core/DiskCache.cpp b/FEXCore/Source/Interface/Core/DiskCache.cpp
+index ed63ddb62..3c78b22da 100644
+--- a/FEXCore/Source/Interface/Core/DiskCache.cpp
++++ b/FEXCore/Source/Interface/Core/DiskCache.cpp
+@@ -409,6 +409,12 @@ namespace DiskCache {
+       uint64_t HostFeaturesHash;
+     } MachineBucketData = {FormatVersion, HostFeatureHash.HostFeaturesHash};
+ 
++    uint8_t ProcessFeaturesHash {};
++    memcpy(&ProcessFeaturesHash, &HostFeatureHash.ProcessFeaturesHash, sizeof(ProcessFeaturesHash));
++    LogMan::Msg::IFmt("Disk Cache features:");
++    LogMan::Msg::IFmt("HostFeatures Hash: 0x{:016x}", HostFeatureHash.HostFeaturesHash);
++    LogMan::Msg::IFmt("ProcessFeaturesHash: 0x{:02x}", ProcessFeaturesHash);
++
+     fextl::vector<uint8_t> BucketBytes(sizeof(MachineBucketData) + sizeof(HostFeatureHash.ProcessFeaturesHash) + SerializedConfig.size());
+     memcpy(BucketBytes.data(), &MachineBucketData, sizeof(MachineBucketData));
+ 
+diff --git a/FEXCore/Source/Interface/Core/DiskCache.h b/FEXCore/Source/Interface/Core/DiskCache.h
+index c9110ada4..2978e9ac3 100644
+--- a/FEXCore/Source/Interface/Core/DiskCache.h
++++ b/FEXCore/Source/Interface/Core/DiskCache.h
+@@ -249,7 +249,7 @@ namespace DiskCache {
+   // The current version of the diskcache.
+   // This must be changed any time codegen changes occur!
+   // Be aware of the impact of changing this frequently!
+-  static constexpr uint16_t FormatVersion = 39;
++  static constexpr uint16_t FormatVersion = 40;
+ 
+   static constexpr uint32_t LOOKUP_KEY_MAX_BUCKET_DEPTH = 500;
+ 
+diff --git a/FEXCore/Source/Interface/Core/Frontend.cpp b/FEXCore/Source/Interface/Core/Frontend.cpp
+index 5a2d2684d..ee0a192de 100644
+--- a/FEXCore/Source/Interface/Core/Frontend.cpp
++++ b/FEXCore/Source/Interface/Core/Frontend.cpp
+@@ -79,10 +79,10 @@ Decoder::Decoder(FEXCore::Core::InternalThreadState* Thread)
+     X87Table = &FEXCore::X86Tables::X87F80Ops;
+   }
+ 
+-  if (CTX->HostFeatures.SupportsAVX && CTX->HostFeatures.SupportsSVE256) {
++  if (CTX->HostFeatures.SupportsAVX() && CTX->HostFeatures.SupportsSVE256()) {
+     VEXTable = &FEXCore::X86Tables::VEXTableOps;
+     VEXTableGroup = &FEXCore::X86Tables::VEXTableGroupOps;
+-  } else if (CTX->HostFeatures.SupportsAVX) {
++  } else if (CTX->HostFeatures.SupportsAVX()) {
+     VEXTable = &FEXCore::X86Tables::VEXTableOps_AVX128;
+     VEXTableGroup = &FEXCore::X86Tables::VEXTableGroupOps_AVX128;
+   }
+diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+index 2a7e575d0..8e58e4bf1 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -625,9 +625,9 @@ void Arm64JITCore::Op_NoOp(const IR::IROp_Header* IROp, IR::Ref Node) {}
+ Arm64JITCore::Arm64JITCore(FEXCore::Context::ContextImpl* ctx, FEXCore::Core::InternalThreadState* Thread)
+   : CPUBackend(*ctx, Thread)
+   , Arm64Emitter(ctx)
+-  , HostSupportsSVE128 {ctx->HostFeatures.SupportsSVE128 != 0}
+-  , HostSupportsSVE256 {ctx->HostFeatures.SupportsSVE256 != 0}
+-  , HostSupportsAVX256 {ctx->HostFeatures.SupportsAVX && ctx->HostFeatures.SupportsSVE256}
++  , HostSupportsSVE128 {ctx->HostFeatures.SupportsSVE128()}
++  , HostSupportsSVE256 {ctx->HostFeatures.SupportsSVE256()}
++  , HostSupportsAVX256 {ctx->HostFeatures.SupportsAVX() && ctx->HostFeatures.SupportsSVE256()}
+   , HostSupportsRPRES {ctx->HostFeatures.SupportsRPRES != 0}
+   , HostSupportsAFP {ctx->HostFeatures.SupportsAFP != 0}
+   , CTX {ctx}
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+index 7e86e3703..fdca9b8d6 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+@@ -4752,11 +4752,11 @@ OpDispatchBuilder::OpDispatchBuilder(FEXCore::Context::ContextImpl* ctx, FEXCore
+   : IREmitter {ctx->OpDispatcherAllocator, ctx->HostFeatures.SupportsTSOImm9 != 0}
+   , CTX {ctx}
+   , Thread {Thread} {
+-  if (CTX->HostFeatures.SupportsAVX && CTX->HostFeatures.SupportsSVE256) {
++  if (CTX->HostFeatures.SupportsAVX() && CTX->HostFeatures.SupportsSVE256()) {
+     SaveAVXStateFunc = &OpDispatchBuilder::SaveAVXState;
+     RestoreAVXStateFunc = &OpDispatchBuilder::RestoreAVXState;
+     DefaultAVXStateFunc = &OpDispatchBuilder::DefaultAVXState;
+-  } else if (CTX->HostFeatures.SupportsAVX) {
++  } else if (CTX->HostFeatures.SupportsAVX()) {
+     SaveAVXStateFunc = &OpDispatchBuilder::AVX128_SaveAVXState;
+     RestoreAVXStateFunc = &OpDispatchBuilder::AVX128_RestoreAVXState;
+     DefaultAVXStateFunc = &OpDispatchBuilder::AVX128_DefaultAVXState;
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+index 2ddd34560..4389cd6b7 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+@@ -1314,7 +1314,7 @@ protected:
+       /* On ASIMD platforms, the emulation happens to preserve NZCV, unlike the
+        * more optimal SVE implementation that clobbers.
+        */
+-      if (!CTX->HostFeatures.SupportsSVE128 && !CTX->HostFeatures.SupportsSVE256) {
++      if (!CTX->HostFeatures.SupportsSVE()) {
+         return;
+       }
+ 
+@@ -1661,7 +1661,7 @@ private:
+   }
+ 
+   constexpr OpSize GetGuestVectorLength() const {
+-    return (CTX->HostFeatures.SupportsSVE256 && CTX->HostFeatures.SupportsAVX) ? OpSize::i256Bit : OpSize::i128Bit;
++    return (CTX->HostFeatures.SupportsSVE256() && CTX->HostFeatures.SupportsAVX()) ? OpSize::i256Bit : OpSize::i128Bit;
+   }
+ 
+   [[nodiscard]]
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp
+index 8f761cbd7..f97811500 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp
+@@ -2067,7 +2067,7 @@ OpDispatchBuilder::RefPair OpDispatchBuilder::AVX128_VPGatherImpl(OpcodeArgs, Op
+     BaseAddr = Invalid();
+   }
+ 
+-  if (CTX->HostFeatures.SupportsSVE128) {
++  if (CTX->HostFeatures.SupportsSVE128()) {
+     if (ElementLoadSize == OpSize::i64Bit && AddrElementSize == OpSize::i32Bit) {
+       // In the case that FEX is loading double the amount of data than the number of address bits then we can optimize this case.
+       // For 256-bits of data we need to sign extend all four 32-bit address elements to be 64-bit.
+@@ -2170,7 +2170,7 @@ OpDispatchBuilder::RefPair OpDispatchBuilder::AVX128_VPGatherQPSImpl(OpcodeArgs,
+ 
+   bool NeedsSVEScale = (VSIB.Scale == 2 || VSIB.Scale == 8) || (BaseAddr == Invalid() && VSIB.Scale != 1);
+ 
+-  if (CTX->HostFeatures.SupportsSVE128 && NeedsSVEScale) {
++  if (CTX->HostFeatures.SupportsSVE128() && NeedsSVEScale) {
+     // SVE gather instructions don't support scaling their vector elements by anything other than 1 or the address element size.
+     // Pre-scale 64-bit addresses in the case that scale doesn't match in-order to hit SVE code paths more frequently.
+     // Only hit this path if the host supports SVE. Otherwise it's a degradation for the ASIMD codepath.
+@@ -2236,7 +2236,7 @@ void OpDispatchBuilder::AVX128_VPGATHER(OpcodeArgs, OpSize AddrElementSize) {
+   bool NeedsSVEScale = (VSIB.Scale == 2 || VSIB.Scale == 8) || (VSIB.BaseAddr == Invalid() && VSIB.Scale != 1);
+ 
+   const bool NeedsExplicitSVEPath =
+-    CTX->HostFeatures.SupportsSVE128 && AddrElementSize == OpSize::i32Bit && ElementLoadSize == OpSize::i32Bit && NeedsSVEScale;
++    CTX->HostFeatures.SupportsSVE128() && AddrElementSize == OpSize::i32Bit && ElementLoadSize == OpSize::i32Bit && NeedsSVEScale;
+ 
+   RefPair Result {};
+   if (NeedsExplicitSVEPath) {
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Crypto.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Crypto.cpp
+index a7bc09cdd..ff781d662 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Crypto.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Crypto.cpp
+@@ -27,7 +27,7 @@ void OpDispatchBuilder::SHA1NEXTEOp(OpcodeArgs) {
+   Ref Src = LoadSourceFPR(Op, Op->Src[0], Op->Flags);
+ 
+   Ref Result {};
+-  if (CTX->HostFeatures.SupportsSVE128) {
++  if (CTX->HostFeatures.SupportsSVE128()) {
+     auto ZeroVec = LoadZeroVector(OpSize::i128Bit);
+     auto Tmp = _VInsElement(OpSize::i128Bit, OpSize::i32Bit, 3, 3, ZeroVec, Dest);
+     auto Xar = _VXar(OpSize::i128Bit, OpSize::i32Bit, ZeroVec, Tmp, 2);
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
+index aef93c622..08b53ef5d 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
+@@ -3025,7 +3025,7 @@ void OpDispatchBuilder::XSaveOpImpl(OpcodeArgs) {
+     StoreIfFlagSet(1, [this, Op] { SaveSSEState(XSaveBase(Op)); });
+   }
+   // AVX
+-  if (CTX->HostFeatures.SupportsAVX) {
++  if (CTX->HostFeatures.SupportsAVX()) {
+     StoreIfFlagSet(2, [this, Op] { std::invoke(SaveAVXStateFunc, this, XSaveBase(Op)); });
+   }
+ 
+@@ -3232,7 +3232,7 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
+     RestoreIfFlagSetOrDefault(1, [this, Op] { RestoreSSEState(XSaveBase(Op)); }, [this] { DefaultSSEState(); });
+   }
+   // AVX
+-  if (CTX->HostFeatures.SupportsAVX) {
++  if (CTX->HostFeatures.SupportsAVX()) {
+     RestoreIfFlagSetOrDefault(
+       2, [this, Op] { std::invoke(RestoreAVXStateFunc, this, XSaveBase(Op)); }, [this] { std::invoke(DefaultAVXStateFunc, this); });
+   }
+diff --git a/FEXCore/include/FEXCore/Core/HostFeatures.h b/FEXCore/include/FEXCore/Core/HostFeatures.h
+index 80897b5a3..da445e313 100644
+--- a/FEXCore/include/FEXCore/Core/HostFeatures.h
++++ b/FEXCore/include/FEXCore/Core/HostFeatures.h
+@@ -24,7 +24,22 @@ struct HostFeatures {
+   // Whether or not the host supports any kind of SVE implementation.
+   [[nodiscard]]
+   bool SupportsSVE() const {
+-    return SupportsSVE128 || SupportsSVE256;
++    return ProcessFeatures.SupportsSVE128 || ProcessFeatures.SupportsSVE256;
++  }
++
++  [[nodiscard]]
++  bool SupportsSVE128() const {
++    return ProcessFeatures.SupportsSVE128;
++  }
++
++  [[nodiscard]]
++  bool SupportsSVE256() const {
++    return ProcessFeatures.SupportsSVE256;
++  }
++
++  [[nodiscard]]
++  bool SupportsAVX() const {
++    return ProcessFeatures.SupportsAVX;
+   }
+ 
+   [[nodiscard]]
+@@ -42,7 +57,13 @@ struct HostFeatures {
+     // This only determines the starting mode a process started in.
+     // The process can technically long jump to-from the other modes.
+     uint8_t Is64BitMode : 1 {};
+-    uint8_t pad         : 4 {};
++
++    // These are technically HostFeatures, but they differ between Linux, wow64, arm64.
++    uint8_t SupportsAVX    : 1 {};
++    uint8_t SupportsSVE128 : 1 {};
++    uint8_t SupportsSVE256 : 1 {};
++
++    uint8_t pad : 1 {};
+   };
+   static_assert(sizeof(ProcessFeaturesHash) == 1);
+ 
+@@ -76,9 +97,6 @@ struct HostFeatures {
+   uint32_t SupportsRCPC                : 1 {};
+   uint32_t SupportsTSOImm9             : 1 {};
+   uint32_t SupportsRAND                : 1 {};
+-  uint32_t SupportsAVX                 : 1 {};
+-  uint32_t SupportsSVE128              : 1 {};
+-  uint32_t SupportsSVE256              : 1 {};
+   uint32_t SupportsSHA                 : 1 {};
+   uint32_t SupportsPMULL_128Bit        : 1 {};
+   uint32_t SupportsCSSC                : 1 {};
+@@ -104,7 +122,7 @@ struct HostFeatures {
+   uint32_t SupportsBF16                : 1 {};
+   // Flag if this is InstCountCI
+   uint32_t IsInstCountCI : 1 {};
+-  uint32_t pad           : 25 {};
++  uint32_t pad           : 28 {};
+ 
+   // This affects codegen, but it isn't machine state
+   ProcessFeaturesHash ProcessFeatures {};
+diff --git a/Source/Common/HostFeatures.cpp b/Source/Common/HostFeatures.cpp
+index 97a0cbcee..5b58b6e80 100644
+--- a/Source/Common/HostFeatures.cpp
++++ b/Source/Common/HostFeatures.cpp
+@@ -353,8 +353,8 @@ static void OverrideFeatures(FEXCore::HostFeatures* Features, uint64_t ForceSVEW
+   const bool Enable##name = (HostFeatures() & FEXCore::Config::HostFeatures::ENABLE##enum_name) != 0;   \
+   LogMan::Throw::AFmt(!(Disable##name && Enable##name), "Disabling and Enabling CPU feature (" #name ") is mutually exclusive");
+ 
+-  ENABLE_DISABLE_OPTION(SupportsAVX, AVX, AVX);
+-  ENABLE_DISABLE_OPTION(SupportsSVE128, SVE, SVE);
++  ENABLE_DISABLE_OPTION(ProcessFeatures.SupportsAVX, AVX, AVX);
++  ENABLE_DISABLE_OPTION(ProcessFeatures.SupportsSVE128, SVE, SVE);
+   ENABLE_DISABLE_OPTION(SupportsAFP, AFP, AFP);
+   ENABLE_DISABLE_OPTION(SupportsRCPC, LRCPC, LRCPC);
+   ENABLE_DISABLE_OPTION(SupportsTSOImm9, LRCPC2, LRCPC2);
+@@ -397,7 +397,7 @@ static void OverrideFeatures(FEXCore::HostFeatures* Features, uint64_t ForceSVEW
+   }
+ 
+   ///< Only force enable SVE256 if SVE is already enabled and ForceSVEWidth is set to >= 256.
+-  Features->SupportsSVE256 = ForceSVEWidth && ForceSVEWidth >= 256;
++  Features->ProcessFeatures.SupportsSVE256 = ForceSVEWidth && ForceSVEWidth >= 256;
+ }
+ 
+ static void HandleErrata(FEXCore::HostFeatures* HostFeatures, uint64_t MIDR) {
+@@ -513,15 +513,15 @@ void FetchHostFeatures(FEX::CPUFeatures& Features, FEXCore::HostFeatures& HostFe
+ 
+ #ifdef VIXL_SIMULATOR
+   // Hardcode enable SVE with 256-bit wide registers.
+-  HostFeatures.SupportsSVE128 = ForceSVEWidth() ? ForceSVEWidth() >= 128 : true;
+-  HostFeatures.SupportsSVE256 = ForceSVEWidth() ? ForceSVEWidth() >= 256 : true;
++  HostFeatures.ProcessFeatures.SupportsSVE128 = ForceSVEWidth() ? ForceSVEWidth() >= 128 : true;
++  HostFeatures.ProcessFeatures.SupportsSVE256 = ForceSVEWidth() ? ForceSVEWidth() >= 256 : true;
+   HostFeatures.SupportsMOPS = true;
+ 
+   // Simulator has a hardcoded ZVA size of 64-bytes.
+   HostFeatures.SupportsCLZERO = true;
+   HostFeatures.SupportsAES = true;
+   HostFeatures.SupportsCRC = true;
+-  HostFeatures.SupportsAVX = true;
++  HostFeatures.ProcessFeatures.SupportsAVX = true;
+   HostFeatures.SupportsSHA = true;
+   HostFeatures.SupportsPMULL_128Bit = true;
+   HostFeatures.SupportsAES256 = true;
+@@ -530,8 +530,8 @@ void FetchHostFeatures(FEX::CPUFeatures& Features, FEXCore::HostFeatures& HostFe
+   HostFeatures.SupportsRPRES = false;
+   HostFeatures.SupportsAFP = false;
+ #else
+-  HostFeatures.SupportsSVE128 = Features.Supports(CPUFeatures::Feature::SVE2);
+-  HostFeatures.SupportsSVE256 = Features.Supports(CPUFeatures::Feature::SVE2) && Features.GetSVEVectorLengthInBits() >= 256;
++  HostFeatures.ProcessFeatures.SupportsSVE128 = Features.Supports(CPUFeatures::Feature::SVE2);
++  HostFeatures.ProcessFeatures.SupportsSVE256 = Features.Supports(CPUFeatures::Feature::SVE2) && Features.GetSVEVectorLengthInBits() >= 256;
+   HostFeatures.SupportsMOPS = Features.Supports(CPUFeatures::Feature::MOPS);
+ 
+   // Check if we can support cacheline clears
+@@ -544,8 +544,8 @@ void FetchHostFeatures(FEX::CPUFeatures& Features, FEXCore::HostFeatures& HostFe
+ #endif
+ 
+   HostFeatures.Supports3DNow = true;
+-  HostFeatures.SupportsAVX = true;
+-  HostFeatures.SupportsAES256 = HostFeatures.SupportsAVX && HostFeatures.SupportsAES;
++  HostFeatures.ProcessFeatures.SupportsAVX = true;
++  HostFeatures.SupportsAES256 = HostFeatures.SupportsAVX() && HostFeatures.SupportsAES;
+   HostFeatures.SupportsPreserveAllABI = FEX_HAS_PRESERVE_ALL_ATTR;
+   HostFeatures.PreferZVAForVZero = false;
+ 
+@@ -587,7 +587,7 @@ void FetchHostFeatures(FEX::CPUFeatures& Features, FEXCore::HostFeatures& HostFe
+   HostFeatures.SupportsRAND = Feature.Feat_rand;
+   HostFeatures.SupportsRCPC = true;
+   HostFeatures.SupportsTSOImm9 = true;
+-  HostFeatures.SupportsAVX = Feature.Feat_avx;
++  HostFeatures.ProcessFeatures.SupportsAVX = Feature.Feat_avx;
+   HostFeatures.SupportsSHA = Feature.Feat_sha;
+   HostFeatures.SupportsPMULL_128Bit = Feature.Feat_pclmulqdq;
+   HostFeatures.SupportsAES256 = Feature.Feat_aes;
+diff --git a/Source/Tools/FEXInterpreter/FEXInterpreter.cpp b/Source/Tools/FEXInterpreter/FEXInterpreter.cpp
+index 2881ad9ce..73b0bb922 100644
+--- a/Source/Tools/FEXInterpreter/FEXInterpreter.cpp
++++ b/Source/Tools/FEXInterpreter/FEXInterpreter.cpp
+@@ -552,8 +552,8 @@ int main(int argc, char** argv, char** const envp) {
+   {
+     auto HostFeatures = FEX::FetchHostFeatures(Loader.Is64BitMode());
+     CTX = FEXCore::Context::Context::CreateNewContext(HostFeatures);
+-    SupportsAVX = HostFeatures.SupportsAVX;
+-    SupportsSVE256 = HostFeatures.SupportsSVE256;
++    SupportsAVX = HostFeatures.SupportsAVX();
++    SupportsSVE256 = HostFeatures.SupportsSVE256();
+   }
+ 
+   FEX::Kernel::Init(Loader.Is64BitMode(), CTX.get());
+diff --git a/Source/Tools/TestHarnessRunner/TestHarnessRunner.cpp b/Source/Tools/TestHarnessRunner/TestHarnessRunner.cpp
+index c1643c1a9..8f8a09e2b 100644
+--- a/Source/Tools/TestHarnessRunner/TestHarnessRunner.cpp
++++ b/Source/Tools/TestHarnessRunner/TestHarnessRunner.cpp
+@@ -247,7 +247,7 @@ int main(int argc, char** argv, char** const envp) {
+   auto CTX = FEXCore::Context::Context::CreateNewContext(HostFeatures);
+ 
+ #ifndef _WIN32
+-  auto SignalDelegation = FEX::HLE::CreateSignalDelegator(CTX.get(), {}, HostFeatures.SupportsAVX, HostFeatures.SupportsSVE256);
++  auto SignalDelegation = FEX::HLE::CreateSignalDelegator(CTX.get(), {}, HostFeatures.SupportsAVX(), HostFeatures.SupportsSVE256());
+ #else
+   // Enable exit on HLT while Wine's longjump is broken.
+   //
+@@ -257,7 +257,7 @@ int main(int argc, char** argv, char** const envp) {
+ #endif
+ 
+   // Skip any tests that the host doesn't support features for
+-  SupportsAVX = HostFeatures.SupportsAVX;
++  SupportsAVX = HostFeatures.SupportsAVX();
+ 
+   bool TestUnsupported = (!SupportsAVX && Loader.RequiresAVX()) || (!HostFeatures.SupportsRAND && Loader.RequiresRAND()) ||
+                          (!HostFeatures.SupportsSHA && Loader.RequiresSHA()) || (!HostFeatures.SupportsCLZERO && Loader.RequiresCLZERO()) ||
+diff --git a/Source/Windows/Common/CPUFeatures.cpp b/Source/Windows/Common/CPUFeatures.cpp
+index bc4dfb08c..871702396 100644
+--- a/Source/Windows/Common/CPUFeatures.cpp
++++ b/Source/Windows/Common/CPUFeatures.cpp
+@@ -78,15 +78,15 @@ FEXCore::HostFeatures CPUFeatures::FetchHostFeatures(bool IsWine, FEXCore::HostF
+   FEX::FetchHostFeatures(Features, HostFeatures, !IsWine, CTR, MIDR);
+ 
+   // Force-disable SVE until wine/windows gain support for SVE context save/restore
+-  HostFeatures.SupportsSVE128 = false;
+-  HostFeatures.SupportsSVE256 = false;
++  HostFeatures.ProcessFeatures.SupportsSVE128 = false;
++  HostFeatures.ProcessFeatures.SupportsSVE256 = false;
+ 
+   HostFeatures.SupportsCPUIndexInTPIDRRO = !IsWine;
+ 
+   HostFeatures.ProcessPID = ProcessPID;
+ 
+   // AVX is unsupported for WOW64
+-  HostFeatures.SupportsAVX = HostType == FEXCore::HostFeatures::HostTypeEnum::Arm64ec;
++  HostFeatures.ProcessFeatures.SupportsAVX = HostType == FEXCore::HostFeatures::HostTypeEnum::Arm64ec;
+ 
+   HostFeatures.ProcessFeatures.HostType = HostType;
+   HostFeatures.ProcessFeatures.Is64BitMode = HostType == FEXCore::HostFeatures::HostTypeEnum::Arm64ec;
