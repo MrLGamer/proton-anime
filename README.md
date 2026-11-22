@@ -49,12 +49,12 @@ Legend: ✅ working &nbsp;|&nbsp; ⚠️ working with issues &nbsp;|&nbsp; 🧪 
 | Honkai: Star Rail          | HYP launcher                | ✅ | — |
 | Zenless Zone Zero          | Steam / HYP launcher        | ✅ | — |
 | Honkai Impact 3rd          | Steam / HYP launcher        | ✅ | — |
-| Arknights: Endfield        | launcher                    | ✅ | — |
+| Arknights: Endfield        | Steam / launcher            | ✅ | — |
 | Punishing: Gray Raven      | Steam / launcher            | ✅ | — |
 | Duet Night Abyss           | Steam                       | ✅ | — |
 | Neverness to Everness      | Steam                       | ✅ | — |
-| Infinity Nikki             | Steam / Epic / launcher     | 🧪 | test pending |
-| Tower of Fantasy           | Steam / launcher            | 🧪 | test pending |
+| Infinity Nikki             | Steam / launcher            | 🧪 | test pending |
+| Tower of Fantasy           | Steam / launcher            | ✅ | — |
 | Goddess of Victory: NIKKE  | launcher                    | ✅ | — |
 
 ### ARM64
@@ -65,17 +65,17 @@ only tested through Steam on an Ayn Odin 3.
 | Game | Distribution | Status | Known issues |
 | ---- | ------------ | ------ | ------------ |
 | Wuthering Waves            | Steam                       | ✅ | — |
-| Genshin Impact             | Epic                        | 🧪 | test pending |
-| Honkai: Star Rail          | Epic                        | 🧪 | test pending |
-| Zenless Zone Zero          | Steam                       | ⚠️ | Device sometimes shuts off when game is compiling shaders |
+| Genshin Impact             | Steam (non-Steam game)      | ⚠️ | Playable - FEX translation bug, workaround needed, expect lower performance |
+| Honkai: Star Rail          | Steam (non-Steam game)      | ✅ | — |
+| Zenless Zone Zero          | Steam                       | ⚠️ | Playable - Device sometimes shuts off when game is compiling shaders |
 | Honkai Impact 3rd          | Steam                       | ✅ | — |
 | Arknights: Endfield        | Steam                       | ✅ | — |
-| Punishing: Gray Raven      | Steam                       | 🧪 | test pending |
+| Punishing: Gray Raven      | Steam                       | ✅ | — |
 | Duet Night Abyss           | Steam                       | 🧪 | test pending |
 | Neverness to Everness      | Steam                       | ✅ | — |
 | Infinity Nikki             | Steam                       | 🧪 | test pending |
-| Tower of Fantasy           | Steam                       | 🧪 | test pending |
-| Goddess of Victory: NIKKE  | X                           | ❌ | no platform for testing available |
+| Tower of Fantasy           | Steam                       | ✅ | — |
+| Goddess of Victory: NIKKE  | Steam (non-Steam game)      | ❌ | detects FEX - VM-exit, no workaround found yet |
 
 > [!Note]
 > None of these games officially support Linux, so a residual risk always remains. Whether
