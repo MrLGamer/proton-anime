@@ -73,7 +73,7 @@ apply_patch_series() {
     pushd FEX
     git reset --hard HEAD
     git clean -xdf
-    echo "FEX: give 32-bit and 64-bit processes the same disk cache directory"
+    echo "FEX: disk cache fixes, suspend checks on conditional loop branches"
     apply_all_in_dir "../patches/fex/"
     popd
 
