@@ -168,18 +168,27 @@ def _prewarm_dns():
 _prewarm_dns()
 
 # Kuro's launcher keeps its WebView2 running for the whole game session, over
-# 2 GB, and the game doesn't need it. Close it once the game is up, like the
-# launcher's own exitAfterGameStarted mode. PROTON_KURO_KEEP_LAUNCHER=1 keeps it.
-_KURO_GAME_EXES = ("client-win64-shipping.exe", "pgr.exe")
+# 2 GB, and HoYoPlay its CEF UI, about 2.5 GB. The games don't need them, so close
+# them once the game is up, like the launchers' own close-after-launch settings.
+# PROTON_KEEP_LAUNCHER=1 keeps them (PROTON_KURO_KEEP_LAUNCHER from 11-7 still works).
+_KURO_GAME_EXES = ("client-win64-shipping", "pgr")
+_HOYOPLAY_GAME_EXES = ("genshinimpact", "yuanshen", "starrail", "zenlesszonezero", "bh3")
 
-def _close_kuro_launcher_after_game_start():
+def _close_launcher_after_game_start():
     if (len(sys.argv) < 3 or sys.argv[1] not in ("run", "waitforexitandrun")
-            or os.path.basename(sys.argv[2]) != "launcher.exe"
-            or not _is_kuro_launcher(os.path.dirname(sys.argv[2]))
-            or os.environ.get("PROTON_KURO_KEEP_LAUNCHER", "0") not in ("", "0")):
+            or os.path.basename(sys.argv[2]).lower() != "launcher.exe"
+            or any(os.environ.get(v, "0") not in ("", "0") for v in ("PROTON_KEEP_LAUNCHER", "PROTON_KURO_KEEP_LAUNCHER"))):
+        return
+    exe_dir = os.path.dirname(sys.argv[2])
+    if _is_kuro_launcher(exe_dir):
+        game_exes, launcher_exes = _KURO_GAME_EXES, ("launcher_main",)
+    elif _is_hoyoplay(exe_dir):
+        game_exes, launcher_exes = _HOYOPLAY_GAME_EXES, ("hyp", "hyphelper")
+    else:
         return
     session = b"\0STEAM_COMPAT_DATA_PATH=" + os.fsencode(os.environ.get("STEAM_COMPAT_DATA_PATH", "")) + b"\0"
 
+    # Wine puts the Windows image path in argv[0]; CEF helpers like HYPHelper have no .exe in it
     def session_pids(names):
         pids = []
         for pid in os.listdir("/proc"):
@@ -187,8 +196,11 @@ def _close_kuro_launcher_after_game_start():
                 continue
             try:
                 with open(f"/proc/{pid}/cmdline", "rb") as f:
-                    m = re.search(rb"([^\\/\0]+\.exe)", f.read(4096), re.IGNORECASE)
-                if not m or m.group(1).decode(errors="replace").lower() not in names:
+                    image = f.read(4096).split(b"\0", 1)[0]
+                name = re.split(rb"[\\/]", image)[-1].decode(errors="replace").lower()
+                if name.endswith(".exe"):
+                    name = name[:-4]
+                if name not in names:
                     continue
                 with open(f"/proc/{pid}/environ", "rb") as f:
                     if session not in b"\0" + f.read():
@@ -200,12 +212,12 @@ def _close_kuro_launcher_after_game_start():
 
     def watch():
         while True:
-            while not session_pids(_KURO_GAME_EXES):
+            while not session_pids(game_exes):
                 time.sleep(2)
             time.sleep(10)
-            if session_pids(_KURO_GAME_EXES):
+            if session_pids(game_exes):
                 break
-        for pid in session_pids(("launcher_main.exe",)):
+        for pid in session_pids(launcher_exes):
             try:
                 os.kill(pid, signal.SIGTERM)
             except OSError:
@@ -213,7 +225,7 @@ def _close_kuro_launcher_after_game_start():
 
     threading.Thread(target=watch, daemon=True).start()
 
-_close_kuro_launcher_after_game_start()
+_close_launcher_after_game_start()
 
 import protonfixes
 
