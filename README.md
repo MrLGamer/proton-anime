@@ -71,11 +71,11 @@ only tested through Steam on an Ayn Odin 3.
 | Honkai Impact 3rd          | Steam                       | ✅ | — |
 | Arknights: Endfield        | Steam                       | ✅ | — |
 | Punishing: Gray Raven      | Steam                       | ✅ | — |
-| Duet Night Abyss           | Steam                       | 🧪 | test pending |
+| Duet Night Abyss           | Steam                       | ❌ | ACE ARM64 support disabled by the game |
 | Neverness to Everness      | Steam                       | ✅ | — |
 | Infinity Nikki             | Steam                       | 🧪 | test pending |
 | Tower of Fantasy           | Steam                       | ✅ | — |
-| Goddess of Victory: NIKKE  | Steam (non-Steam game)      | ❌ | detects FEX - VM-exit, no workaround found yet |
+| Goddess of Victory: NIKKE  | Steam (non-Steam game)      | ❌ | ACE ARM64 support disabled by the game |
 
 > [!Note]
 > None of these games officially support Linux, so a residual risk always remains. Whether
