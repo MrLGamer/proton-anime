@@ -65,7 +65,7 @@ only tested through Steam on an Ayn Odin 3.
 | Game | Distribution | Status | Known issues |
 | ---- | ------------ | ------ | ------------ |
 | Wuthering Waves            | Steam                       | ✅ | — |
-| Genshin Impact             | Steam (non-Steam game)      | ⚠️ | Playable - FEX translation bug, workaround needed, expect lower performance |
+| Genshin Impact             | Steam (non-Steam game)      | ✅ | — |
 | Honkai: Star Rail          | Steam (non-Steam game)      | ✅ | — |
 | Zenless Zone Zero          | Steam                       | ⚠️ | Playable - Device sometimes shuts off when game is compiling shaders |
 | Honkai Impact 3rd          | Steam                       | ✅ | — |
