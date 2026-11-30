@@ -1,0 +1,86 @@
+From 10d7dd7a77476c01049772fa6ec9b65ed26a04af Mon Sep 17 00:00:00 2001
+From: MrLGamer <mrlgam3r@gmail.com>
+Date: Mon, 30 Nov 2026 18:44:53 +0100
+Subject: [PATCH] Windows: Report the first non-executable byte of an
+ instruction fetch fault
+
+An instruction that ran into a no-access page reported its own address as the fault address, so a guest handler that unlocks the faulting page unlocked the wrong page forever.
+---
+ Source/Windows/ARM64EC/Module.cpp |  3 ++-
+ Source/Windows/Common/Exception.h | 19 +++++++++++++++----
+ Source/Windows/WOW64/Module.cpp   |  3 ++-
+ 3 files changed, 19 insertions(+), 6 deletions(-)
+
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index 80752f1b8..d26b3c9d1 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -553,7 +553,8 @@ static void RaiseException(FEXCore::Core::InternalThreadState* Thread, const EXC
+   CTX->SetFlagsFromCompactedEFLAGS(Thread, EFlags);
+ 
+   BOOL FirstChance = TRUE;
+-  EXCEPTION_RECORD GuestRec = FEX::Windows::HandleGuestException(Fault, Rec, GuestContext.Pc, GuestContext.X8, GuestContext.X0, FirstChance);
++  EXCEPTION_RECORD GuestRec = FEX::Windows::HandleGuestException(Fault, Rec, GuestContext.Pc, GuestContext.X8, GuestContext.X0, FirstChance,
++                                                              [](uint64_t Address) { return InvalidationTracker->QueryExecutableRange(Address); });
+   if (GuestRec.ExceptionCode == EXCEPTION_SINGLE_STEP) {
+     GuestContext.Cpsr &= ~(1 << 21); // PSTATE.SS
+   } else if (GuestRec.ExceptionCode == EXCEPTION_BREAKPOINT) {
+diff --git a/Source/Windows/Common/Exception.h b/Source/Windows/Common/Exception.h
+index 12162233c..855b10227 100644
+--- a/Source/Windows/Common/Exception.h
++++ b/Source/Windows/Common/Exception.h
+@@ -9,9 +9,10 @@
+ #include <FEXCore/Debug/InternalThreadState.h>
+ 
+ namespace FEX::Windows {
+-template<typename TReg>
++template<typename TReg, typename TQueryExecutableRange>
+ static inline EXCEPTION_RECORD HandleGuestException(FEXCore::Core::CpuStateFrame::SynchronousFaultDataStruct& Fault,
+-                                                    const EXCEPTION_RECORD& Src, TReg& Rip, TReg Rax, TReg Cx, BOOL& FirstChance) {
++                                                    const EXCEPTION_RECORD& Src, TReg& Rip, TReg Rax, TReg Cx, BOOL& FirstChance,
++                                                    TQueryExecutableRange&& QueryExecutableRange) {
+   EXCEPTION_RECORD Dst = Src;
+   Dst.ExceptionAddress = reinterpret_cast<void*>(Rip);
+ 
+@@ -74,12 +75,22 @@ static inline EXCEPTION_RECORD HandleGuestException(FEXCore::Core::CpuStateFrame
+       }
+       break;
+     case FEXCore::X86State::X86_TRAPNO_OF: Dst.ExceptionCode = EXCEPTION_INT_OVERFLOW; return Dst;
+-    case FEXCore::X86State::X86_TRAPNO_PF:
++    case FEXCore::X86State::X86_TRAPNO_PF: {
+       // A page-fault raised by an explicit break in JIT code is always an execute fault
++      const uint64_t InstEnd = static_cast<uint64_t>(Rip) + 15;
++      uint64_t FaultAddress = Rip;
++      while (FaultAddress < InstEnd) {
++        const auto Range = QueryExecutableRange(FaultAddress);
++        if (!Range.Size) {
++          break;
++        }
++        FaultAddress = Range.Base + Range.Size;
++      }
+       Dst.NumberParameters = 2;
+       Dst.ExceptionInformation[0] = EXCEPTION_EXECUTE_FAULT;
+-      Dst.ExceptionInformation[1] = Rip;
++      Dst.ExceptionInformation[1] = FaultAddress < InstEnd ? FaultAddress : static_cast<uint64_t>(Rip);
+       return Dst;
++    }
+     default: LogMan::Msg::EFmt("Unknown SIGSEGV trap: {}", Fault.TrapNo); break;
+     }
+     break;
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index 8c6b7f76e..4e84e988a 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -792,7 +792,8 @@ bool BTCpuResetToConsistentStateImpl(EXCEPTION_POINTERS* Ptrs) {
+   auto& Fault = Thread->CurrentFrame->SynchronousFaultData;
+   BOOL FirstChance = TRUE;
+   EXCEPTION_RECORD GuestException =
+-    FEX::Windows::HandleGuestException(Fault, *Exception, WowContext->Eip, WowContext->Eax, WowContext->Ecx, FirstChance);
++    FEX::Windows::HandleGuestException(Fault, *Exception, WowContext->Eip, WowContext->Eax, WowContext->Ecx, FirstChance,
++                                       [](uint64_t Address) { return InvalidationTracker->QueryExecutableRange(Address); });
+   if (GuestException.ExceptionCode == EXCEPTION_SINGLE_STEP) {
+     WowContext->EFlags &= ~(1 << FEXCore::X86State::RFLAG_TF_RAW_LOC);
+   }
+-- 
+2.56.1
+
