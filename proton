@@ -2133,6 +2133,7 @@ fex_executable_profiles = {
     "HYPHelper.exe": {"DiskCache": "0"},
     "HYPWorker.exe": {"DiskCache": "0"},
     "HYSafeMode.exe": {"DiskCache": "0"},
+    "X6Game-Win64-Shipping.exe": {"DiskCache": "0"},
     "ZFGameBrowser.exe": {"DiskCache": "0"},
 }
 
