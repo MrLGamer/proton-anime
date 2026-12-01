@@ -53,7 +53,7 @@ Legend: ✅ working &nbsp;|&nbsp; ⚠️ working with issues &nbsp;|&nbsp; 🧪 
 | Punishing: Gray Raven      | Steam / launcher            | ✅ | — |
 | Duet Night Abyss           | Steam                       | ✅ | — |
 | Neverness to Everness      | Steam                       | ✅ | — |
-| Infinity Nikki             | Steam / launcher            | 🧪 | test pending |
+| Infinity Nikki             | Steam / launcher            | ✅ | — |
 | Tower of Fantasy           | Steam / launcher            | ✅ | — |
 | Goddess of Victory: NIKKE  | launcher                    | ✅ | — |
 
@@ -71,9 +71,9 @@ only tested through Steam on an Ayn Odin 3.
 | Honkai Impact 3rd          | Steam                       | ✅ | — |
 | Arknights: Endfield        | Steam                       | ✅ | — |
 | Punishing: Gray Raven      | Steam                       | ✅ | — |
-| Duet Night Abyss           | Steam                       | ❌ | ACE ARM64 support disabled by the game |
+| Duet Night Abyss           | Steam                       | ✅ | — |
 | Neverness to Everness      | Steam                       | ✅ | — |
-| Infinity Nikki             | Steam                       | 🧪 | test pending |
+| Infinity Nikki             | Steam                       | ✅ | — |
 | Tower of Fantasy           | Steam                       | ✅ | — |
 | Goddess of Victory: NIKKE  | Steam (non-Steam game)      | ❌ | ACE ARM64 support disabled by the game |
 

@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MrLGamer <mrlgam3r@gmail.com>
+Subject: [PATCH] HACK: ntdll: Allow DNA on ARM64 architecture.
+
+Report an AMD64 native machine for the seven architecture queries DNA makes before starting ACE-Setup, then restore ARM64 so its service uses the ARM64 drivers.
+---
+ dlls/ntdll/unix/system.c | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/dlls/ntdll/unix/system.c b/dlls/ntdll/unix/system.c
+--- a/dlls/ntdll/unix/system.c
++++ b/dlls/ntdll/unix/system.c
+@@ -4513,6 +4513,9 @@
+         HANDLE process;
+         ULONG i;
+         USHORT machine = 0;
++        const WCHAR *name;
++        static const WCHAR dna_exe[] = {'E','M','-','W','i','n','6','4','-','S','h','i','p','p','i','n','g','.','e','x','e',0};
++        static unsigned int dna_queries;
+ 
+         if (!query || query_len < sizeof(HANDLE)) return STATUS_INVALID_PARAMETER;
+         process = *(HANDLE *)query;
+@@ -4537,6 +4540,12 @@
+ 
+         /* native machine */
+         machines[0].Machine = supported_machines[0];
++        if (peb->ProcessParameters && peb->ProcessParameters->ImagePathName.Buffer)
++        {
++            name = wcsrchr( peb->ProcessParameters->ImagePathName.Buffer, '\\' );
++            name = name ? name + 1 : peb->ProcessParameters->ImagePathName.Buffer;
++            if (!wcsicmp( name, dna_exe ) && ++dna_queries <= 7) machines[0].Machine = IMAGE_FILE_MACHINE_AMD64;
++        }
+         machines[0].UserMode = 1;
+         machines[0].KernelMode = 1;
+         machines[0].Native = 1;
+-- 
+2.56.1
