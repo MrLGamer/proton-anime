@@ -1,0 +1,162 @@
+From 0b069ac7392a08c17b29aa5d4632aa3c0afb8c0e Mon Sep 17 00:00:00 2001
+From: MrLGamer <mrlgam3r@gmail.com>
+Date: Sun, 22 Nov 2026 16:55:11 +0100
+Subject: [PATCH] DiskCache: Write each record at once and skip past damaged
+ index records.
+
+A process that exits while storing a block left a header without its payload, and loading stopped at it, so every entry written after was lost.
+---
+ FEXCore/Source/Interface/Core/DiskCache.cpp | 105 +++++++++++++-------
+ 1 file changed, 68 insertions(+), 37 deletions(-)
+
+diff --git a/FEXCore/Source/Interface/Core/DiskCache.cpp b/FEXCore/Source/Interface/Core/DiskCache.cpp
+index 3c78b22da..0b78fb082 100644
+--- a/FEXCore/Source/Interface/Core/DiskCache.cpp
++++ b/FEXCore/Source/Interface/Core/DiskCache.cpp
+@@ -130,12 +130,6 @@ namespace DiskCache {
+     if (FileSize < 0) {
+       return false;
+     }
+-    uint64_t WriteOffset = (uint64_t)FileSize;
+-
+-    if (FD->PWrite(Key.bytes, sizeof(Key.bytes), WriteOffset) != sizeof(Key.bytes)) {
+-      return false;
+-    }
+-    WriteOffset += sizeof(Key.bytes);
+ 
+     uint64_t TotalBlobSize = 0;
+     for (const std::span<const uint8_t>& Chunk : BlobChunks) {
+@@ -147,23 +141,25 @@ namespace DiskCache {
+                                                .crc = 0, // todo? maybe
+                                                .uncompressed_size = (uint32_t)TotalBlobSize};
+ 
+-    if (FD->PWrite(&ScratchHeader, sizeof(ScratchHeader), WriteOffset) != sizeof(ScratchHeader)) {
+-      return false;
+-    }
+-    WriteOffset += sizeof(ScratchHeader);
+-
+-    OutBlobOffset = WriteOffset;
+-
++    fextl::vector<uint8_t> Record(sizeof(Key.bytes) + sizeof(ScratchHeader) + TotalBlobSize);
++    uint8_t* Cursor = Record.data();
++    memcpy(Cursor, Key.bytes, sizeof(Key.bytes));
++    Cursor += sizeof(Key.bytes);
++    memcpy(Cursor, &ScratchHeader, sizeof(ScratchHeader));
++    Cursor += sizeof(ScratchHeader);
+     for (const std::span<const uint8_t>& Chunk : BlobChunks) {
+       if (Chunk.size() == 0) {
+         continue;
+       }
+-      if (FD->PWrite(Chunk.data(), Chunk.size(), WriteOffset) != (ssize_t)Chunk.size()) {
+-        return false;
+-      }
+-      WriteOffset += Chunk.size();
++      memcpy(Cursor, Chunk.data(), Chunk.size());
++      Cursor += Chunk.size();
+     }
+ 
++    if (FD->PWrite(Record.data(), Record.size(), (uint64_t)FileSize) != (ssize_t)Record.size()) {
++      return false;
++    }
++
++    OutBlobOffset = (uint64_t)FileSize + sizeof(Key.bytes) + sizeof(ScratchHeader);
+     return true;
+   }
+ 
+@@ -185,6 +181,46 @@ namespace DiskCache {
+     return true;
+   }
+ 
++  static size_t IndexRecordSize(const uint8_t* Data, size_t Offset, size_t DataSize) {
++    constexpr size_t HeaderSize = sizeof(MesaFOZ::foz_payload_key) + sizeof(MesaFOZ::foz_payload_header);
++    constexpr size_t BaseSize = sizeof(MesaFOZ::mesa_index_db_file_entry) + sizeof(IndexExtraBlobHeader);
++    constexpr size_t HashedKeyLength = 32;
++
++    if (Offset + HeaderSize + BaseSize > DataSize) {
++      return 0;
++    }
++
++    const uint8_t* Key = Data + Offset;
++    if (Key[0] == 0xFF) {
++      for (size_t i = 1; i < sizeof(MesaFOZ::foz_payload_key); i++) {
++        if (Key[i] != 0xFF) {
++          return 0;
++        }
++      }
++    } else {
++      for (size_t i = 0; i < HashedKeyLength; i++) {
++        if (!((Key[i] >= '0' && Key[i] <= '9') || (Key[i] >= 'a' && Key[i] <= 'f'))) {
++          return 0;
++        }
++      }
++      for (size_t i = HashedKeyLength; i < sizeof(MesaFOZ::foz_payload_key); i++) {
++        if (Key[i]) {
++          return 0;
++        }
++      }
++    }
++
++    const auto* Header = reinterpret_cast<const MesaFOZ::foz_payload_header*>(Data + Offset + sizeof(MesaFOZ::foz_payload_key));
++    const auto* Extra =
++      reinterpret_cast<const IndexExtraBlobHeader*>(Data + Offset + HeaderSize + sizeof(MesaFOZ::mesa_index_db_file_entry));
++    if (Header->format != MesaFOZ::FOSSILIZE_COMPRESSION_NONE || Header->uncompressed_size != Header->payload_size ||
++        Header->payload_size != BaseSize + (uint64_t)Extra->GuestExtentsCount * sizeof(uint32_t) ||
++        Offset + HeaderSize + Header->payload_size > DataSize) {
++      return 0;
++    }
++    return HeaderSize + Header->payload_size;
++  }
++
+   void IndexedDB::PopulateIndex(Index& CacheIndex, bool& FoundMetadata) {
+     fextl::vector<uint8_t> Data;
+     if (!IndexFOZ.ReadAll(Data)) {
+@@ -199,21 +235,21 @@ namespace DiskCache {
+     const uint8_t* IndexDataStart = Data.data();
+     const size_t IndexDataSize = Data.size();
+     size_t ReadOffset = 0;
+-    while (ReadOffset + sizeof(MesaFOZ::foz_payload_key) + sizeof(MesaFOZ::foz_payload_header) <= IndexDataSize) {
+-      const auto* FOZKey = reinterpret_cast<const MesaFOZ::foz_payload_key*>(IndexDataStart + ReadOffset);
+-      ReadOffset += sizeof(MesaFOZ::foz_payload_key);
+-      const auto* FOZHeader = reinterpret_cast<const MesaFOZ::foz_payload_header*>(IndexDataStart + ReadOffset);
+-      ReadOffset += sizeof(MesaFOZ::foz_payload_header);
+-
+-      uint64_t IndexBlobSize = sizeof(MesaFOZ::mesa_index_db_file_entry) + sizeof(IndexExtraBlobHeader);
+-
+-      if (FOZHeader->payload_size < IndexBlobSize || ReadOffset + FOZHeader->payload_size > IndexDataSize) {
+-        break;
++    while (ReadOffset < IndexDataSize) {
++      const size_t RecordSize = IndexRecordSize(IndexDataStart, ReadOffset, IndexDataSize);
++      if (!RecordSize) {
++        ReadOffset++;
++        continue;
+       }
+-      const auto* IndexBlobCommon = reinterpret_cast<const MesaFOZ::mesa_index_db_file_entry*>(IndexDataStart + ReadOffset);
+-      ReadOffset += sizeof(MesaFOZ::mesa_index_db_file_entry);
+-      const auto* IndexBlobExtra = reinterpret_cast<const IndexExtraBlobHeader*>(IndexDataStart + ReadOffset);
+-      ReadOffset += sizeof(IndexExtraBlobHeader);
++      const uint8_t* Record = IndexDataStart + ReadOffset;
++      ReadOffset += RecordSize;
++
++      const auto* FOZKey = reinterpret_cast<const MesaFOZ::foz_payload_key*>(Record);
++      Record += sizeof(MesaFOZ::foz_payload_key) + sizeof(MesaFOZ::foz_payload_header);
++      const auto* IndexBlobCommon = reinterpret_cast<const MesaFOZ::mesa_index_db_file_entry*>(Record);
++      Record += sizeof(MesaFOZ::mesa_index_db_file_entry);
++      const auto* IndexBlobExtra = reinterpret_cast<const IndexExtraBlobHeader*>(Record);
++      Record += sizeof(IndexExtraBlobHeader);
+ 
+       // skip corrupt (carefully) so we don't have to figure that out in the hot path later
+       if (IndexBlobCommon->cache_db_file_offset > (uint64_t)CacheFOZSize ||
+@@ -223,12 +259,7 @@ namespace DiskCache {
+       if (IndexBlobExtra->GuestSize + sizeof(BlobFixedHeader) > IndexBlobCommon->size) {
+         continue;
+       }
+-      IndexBlobSize += IndexBlobExtra->GuestExtentsCount * sizeof(uint32_t);
+-      if (FOZHeader->payload_size != IndexBlobSize) {
+-        break;
+-      }
+-      const auto* GuestExtents = reinterpret_cast<const uint32_t*>(IndexDataStart + ReadOffset);
+-      ReadOffset += IndexBlobExtra->GuestExtentsCount * sizeof(uint32_t);
++      const auto* GuestExtents = reinterpret_cast<const uint32_t*>(Record);
+       if (FOZKey->bytes[39] != 0xFF) {
+         IndexEntry NewEntry {this, IndexBlobCommon->cache_db_file_offset, IndexBlobCommon->size, IndexBlobExtra->GuestSize,
+                              IndexBlobExtra->GuestHash};
