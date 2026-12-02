@@ -82,7 +82,7 @@ apply_patch_series() {
     pushd FEX
     git reset --hard HEAD
     git clean -xdf
-    echo "FEX: disk cache fixes"
+    echo "FEX: disk cache fixes, suspend checks on conditional loop branches"
     apply_all_in_dir "../patches/fex/"
     popd
 
