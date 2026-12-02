@@ -77,6 +77,13 @@ apply_all_in_dir() {
     git clean -xdf
     popd
 
+    pushd protonfixes
+    git reset --hard HEAD
+    git clean -xdf
+    echo "PROTONFIXES: -PROTON-ANIME- apply protonfixes patches"
+    apply_all_in_dir "../patches/protonfixes/"
+    popd
+
     pushd wineopenxr
     git checkout .
     git clean -xdf
@@ -1169,6 +1176,15 @@ apply_all_in_dir() {
     # (the overlay bridge put its cursor on the toplevel surface, below the surface with the game's frames)
     echo "WINE: -WAYLAND- winewayland: tell the Steam overlay bridge which surface shows the OpenGL frames"
     apply_patch "../patches/wine-hotfixes/pending/winewayland-tell-the-steam-overlay-bridge-which-surface-shows-the-opengl-frames.patch"
+
+### (2-8) PROTON-ANIME CUSTOM PATCHES ###
+
+    echo "WINE: -PROTON-ANIME- HACK: kernelbase d3d11 redirect for XXMI model importers"
+    apply_patch "../patches/proton/0002-HACK-kernelbase-redirect-d3d11-for-XXMI-model-importers.patch"
+
+    apply_all_in_dir "../patches/wine-hotfixes/proton-anime/"
+
+### END PROTON-ANIME CUSTOM PATCHES ###
 
     echo "WINE: RUN AUTOCONF TOOLS/MAKE_REQUESTS"
     autoreconf -f
