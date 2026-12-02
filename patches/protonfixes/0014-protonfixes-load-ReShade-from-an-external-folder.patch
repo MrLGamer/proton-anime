@@ -1,0 +1,60 @@
+From 7ba6df98c7c48ef4f86a458b9ff64af2b634d7bd Mon Sep 17 00:00:00 2001
+From: MrLGamer <mrlgam3r@gmail.com>
+Date: Thu, 3 Dec 2026 00:25:53 +0100
+Subject: [PATCH] protonfixes: load ReShade from an external folder
+
+`PROTON_LOAD_EXTERNAL_RESHADE=/path` loads ReShade from a folder another
+launcher manages instead of deploying it.
+---
+ reshade.py | 25 +++++++++++++++++++++++--
+ 1 file changed, 23 insertions(+), 2 deletions(-)
+
+diff --git a/reshade.py b/reshade.py
+index 9a159e89..1958ce7f 100644
+--- a/reshade.py
++++ b/reshade.py
+@@ -169,6 +169,22 @@ def __write_ini(dest: Path) -> None:
+         fd.write(__ini_template.replace('\n', '\r\n'))
+ 
+ 
++def __load_external_reshade(folder: Path, dll: str, compat_config: set, env: dict) -> None:
++    if 'reshade' in compat_config:
++        log.warn('PROTON_LOAD_EXTERNAL_RESHADE is set, ignoring PROTON_USE_RESHADE')
++    if not folder.joinpath(dll).is_file():
++        log.crit(f'Cannot load the external ReShade: "{folder}" has no {dll}')
++        return
++    wine_path = 'Z:' + str(folder).replace('/', '\\')
++    if len(wine_path) + len('\\d3dcompiler_47.dll') + 1 > 260:
++        log.crit(f'Cannot load the external ReShade: "{folder}" is too long a path')
++        return
++    env['RESHADE_DISABLE_LOADING_CHECK'] = '1'
++    env['RESHADE_BASE_PATH_OVERRIDE'] = wine_path
++    env['WINE_RESHADE_PATH'] = wine_path
++    log.info(f'Loading the external ReShade from "{folder}"')
++
++
+ def setup_reshade(compat_config: set, env: dict, compat_dir: str, prefix_dir: str) -> None:
+     """usage: setup_reshade(g_session.compat_config, g_session.env, g_compatdata.base_dir, g_compatdata.prefix_dir)"""
+     # scrub proxy_d3d11 leftovers from an earlier ReShade chaining approach
+@@ -184,11 +200,16 @@ def setup_reshade(compat_config: set, env: dict, compat_dir: str, prefix_dir: st
+             log.warn('Failed to clean up d3dx.ini')
+             log.warn(e)
+ 
+-    if 'reshade' not in compat_config:
++    external = env.get('PROTON_LOAD_EXTERNAL_RESHADE', '')
++    if external in {'', '0'} and 'reshade' not in compat_config:
+         return
+     # without an importer to co-inject from, ReShade needs the dxgi slot
+     if not xxmi_path and 'optiscaler' in compat_config:
+-        log.warn('PROTON_USE_RESHADE: OptiScaler already occupies dxgi.dll, disable it to use ReShade')
++        log.warn('OptiScaler already occupies dxgi.dll, disable it to use ReShade')
++        return
++    if external not in {'', '0'}:
++        dll = 'ReShade64.dll' if xxmi_path else 'dxgi.dll'
++        __load_external_reshade(Path(external).expanduser().absolute(), dll, compat_config, env)
+         return
+ 
+     dest = Path(prefix_dir).joinpath(__deploy_root)
+-- 
+2.53.0.697.g625c4fb2daa
+
