@@ -176,13 +176,14 @@ _HOYOPLAY_GAME_EXES = ("genshinimpact", "yuanshen", "starrail", "zenlesszonezero
 
 def _close_launcher_after_game_start():
     if (len(sys.argv) < 3 or sys.argv[1] not in ("run", "waitforexitandrun")
-            or os.path.basename(sys.argv[2]).lower() != "launcher.exe"
             or any(os.environ.get(v, "0") not in ("", "0") for v in ("PROTON_KEEP_LAUNCHER", "PROTON_KURO_KEEP_LAUNCHER"))):
         return
+    exe = os.path.basename(sys.argv[2]).lower()
     exe_dir = os.path.dirname(sys.argv[2])
-    if _is_kuro_launcher(exe_dir):
+    if exe == "launcher.exe" and _is_kuro_launcher(exe_dir):
         game_exes, launcher_exes = _KURO_GAME_EXES, ("launcher_main",)
-    elif _is_hoyoplay(exe_dir):
+    # Steam's ZZZ runs HoYoPlay's HYP.exe directly instead of launcher.exe
+    elif exe in ("launcher.exe", "hyp.exe") and _is_hoyoplay(exe_dir):
         game_exes, launcher_exes = _HOYOPLAY_GAME_EXES, ("hyp", "hyphelper")
     else:
         return
