@@ -74,6 +74,13 @@ apply_all_in_dir() {
     git clean -xdf
     popd
 
+    pushd protonfixes
+    git reset --hard HEAD
+    git clean -xdf
+    echo "PROTONFIXES: -PROTON-ANIME- apply protonfixes patches"
+    apply_all_in_dir "../patches/protonfixes/"
+    popd
+
     pushd wineopenxr
     git checkout .
     git clean -xdf
@@ -987,6 +994,15 @@ apply_all_in_dir() {
     echo "WINE: -WINEWAYLAND- leave a fullscreen state the compositor chose alone (#1059: Battle.net drops out of fullscreen on the first Hyprland toggle)"
     # after the winewayland toplevel role patch above
     apply_patch "../patches/wine-hotfixes/pending/winewayland-leave-a-fullscreen-state-the-compositor-chose-alone.patch"
+
+### (2-8) PROTON-ANIME CUSTOM PATCHES ###
+
+    echo "WINE: -PROTON-ANIME- HACK: kernelbase d3d11 redirect for XXMI model importers"
+    apply_patch "../patches/proton/0002-HACK-kernelbase-redirect-d3d11-for-XXMI-model-importers.patch"
+
+    apply_all_in_dir "../patches/wine-hotfixes/proton-anime/"
+
+### END PROTON-ANIME CUSTOM PATCHES ###
 
     echo "WINE: RUN AUTOCONF TOOLS/MAKE_REQUESTS"
     autoreconf -f
