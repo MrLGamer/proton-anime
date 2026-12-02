@@ -1,0 +1,29 @@
+From f9f273f67932a0ce4f55fbdfc2fbb1b95cf2beaa Mon Sep 17 00:00:00 2001
+From: MrLGamer <mrlgam3r@gmail.com>
+Date: Mon, 23 Nov 2026 18:11:18 +0100
+Subject: [PATCH] JIT: Check the suspend doorbell on conditional backward
+ branches
+
+A loop closed by a conditional backward branch inside a multiblock never reached a suspend check, so suspending a thread spinning in it hung forever.
+---
+ FEXCore/Source/Interface/Core/JIT/BranchOps.cpp | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+index c2b1d8e28..34eb1d484 100644
+--- a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+@@ -250,6 +250,10 @@ DEF_OP(CondJump) {
+ 
+   auto TrueTargetLabel = JumpTarget(Op->TrueBlock);
+ 
++  if (TrueTargetLabel->Backward.Location) {
++    EmitSuspendInterruptCheck();
++  }
++
+   if (Op->FromNZCV) {
+     b_OrRestart(MapCC(Op->Cond), TrueTargetLabel);
+   } else {
+-- 
+2.56.1
+
