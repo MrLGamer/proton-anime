@@ -89,6 +89,7 @@ def _route_umu_id():
     umu_id = {
         "GenshinImpact.exe": "umu-genshin",
         "ZenlessZoneZero.exe": "umu-zenlesszonezero",
+        "BH3.exe": "umu-zenlesszonezero",
         "nikke_launcher.exe": "umu-nikke",
     }.get(exe)
     # the official installer (nikkeminiloader_<token>.wg.intl.exe) spawns the launcher itself
