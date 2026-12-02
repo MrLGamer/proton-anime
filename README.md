@@ -75,7 +75,7 @@ only tested through Steam on an Ayn Odin 3.
 | Neverness to Everness      | Steam                       | ✅ | — |
 | Infinity Nikki             | Steam                       | ✅ | — |
 | Tower of Fantasy           | Steam                       | ✅ | — |
-| Goddess of Victory: NIKKE  | Steam (non-Steam game)      | ❌ | ACE ARM64 support disabled by the game |
+| Goddess of Victory: NIKKE  | Steam (non-Steam game)      | ✅ | — |
 
 > [!Note]
 > None of these games officially support Linux, so a residual risk always remains. Whether
