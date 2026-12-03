@@ -66,3 +66,4 @@ arm64/0007-HACK-ntdll-Always-load-the-system-ucrtbase-in-ARM64EC-processes.patch
 arm64/0008-ntdll-Report-executable-data-section-views-to-the-ARM64EC-emulator.patch
 arm64/0009-HACK-ntdll-Allow-DNA-and-NIKKE-ARM64-architecture.patch
 desktop/0007-winewayland-Send-the-tracked-mouse-leave-message-when-the-pointer-leaves-all-windows.patch
+desktop/0008-win32u-Draw-the-caption-and-frame-of-decorated-windows-in-a-dark-style.patch
