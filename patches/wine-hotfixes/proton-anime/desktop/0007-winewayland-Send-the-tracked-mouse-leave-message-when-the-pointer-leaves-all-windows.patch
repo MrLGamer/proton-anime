@@ -1,0 +1,87 @@
+From 55ae7406f51f429c43bc5cb63704198e0f6e56da Mon Sep 17 00:00:00 2001
+From: MrLGamer <mrlgam3r@gmail.com>
+Date: Thu, 3 Dec 2026 01:07:52 +0100
+Subject: [PATCH] winewayland: Send the tracked mouse leave message when the
+ pointer leaves all windows.
+
+WM_MOUSELEAVE and WM_NCMOUSELEAVE never arrived once the pointer moved off
+a Wayland surface, which left hover states stuck.
+---
+ dlls/winewayland.drv/wayland_pointer.c | 18 ++++++++++++++++++
+ dlls/winewayland.drv/waylanddrv.h      |  2 ++
+ dlls/winewayland.drv/window.c          |  3 +++
+ 3 files changed, 23 insertions(+)
+
+diff --git a/dlls/winewayland.drv/wayland_pointer.c b/dlls/winewayland.drv/wayland_pointer.c
+index a4615ac..e69180a 100644
+--- a/dlls/winewayland.drv/wayland_pointer.c
++++ b/dlls/winewayland.drv/wayland_pointer.c
+@@ -233,6 +233,7 @@ static void pointer_handle_leave(void *data, struct wl_pointer *wl_pointer,
+                                  uint32_t serial, struct wl_surface *wl_surface)
+ {
+     struct wayland_pointer *pointer = &process_wayland.pointer;
++    HWND hwnd;
+ 
+     InterlockedExchange(&process_wayland.input_serial, serial);
+ 
+@@ -244,6 +245,23 @@ static void pointer_handle_leave(void *data, struct wl_pointer *wl_pointer,
+     pointer->focused_hwnd = NULL;
+     pointer->enter_serial = 0;
+     pthread_mutex_unlock(&pointer->mutex);
++
++    if ((hwnd = wl_surface_get_user_data(wl_surface)))
++        NtUserPostMessage(hwnd, WM_WAYLAND_POINTER_LEAVE, 0, 0);
++}
++
++void wayland_pointer_notify_leave(void)
++{
++    TRACKMOUSEEVENT tme = {.cbSize = sizeof(tme), .dwFlags = TME_QUERY};
++    UINT msg;
++
++    if (wayland_pointer_get_focused_hwnd()) return;
++    if (!NtUserTrackMouseEvent(&tme) || !(tme.dwFlags & TME_LEAVE) || !tme.hwndTrack) return;
++
++    msg = (tme.dwFlags & TME_NONCLIENT) ? WM_NCMOUSELEAVE : WM_MOUSELEAVE;
++    tme.dwFlags = TME_CANCEL | TME_LEAVE | TME_HOVER;
++    NtUserTrackMouseEvent(&tme);
++    NtUserPostMessage(tme.hwndTrack, msg, 0, 0);
+ }
+ 
+ static void pointer_handle_button(void *data, struct wl_pointer *wl_pointer,
+diff --git a/dlls/winewayland.drv/waylanddrv.h b/dlls/winewayland.drv/waylanddrv.h
+index ab07670..8081a33 100644
+--- a/dlls/winewayland.drv/waylanddrv.h
++++ b/dlls/winewayland.drv/waylanddrv.h
+@@ -90,6 +90,7 @@ enum wayland_window_message
+     WM_WAYLAND_EXPOSE,
+     WM_WAYLAND_RECALC_CLIENT_RECT,
+     WM_WAYLAND_ADD_DECORATION,
++    WM_WAYLAND_POINTER_LEAVE,
+ };
+ 
+ enum wayland_surface_config_state
+@@ -779,6 +780,7 @@ void WAYLAND_ReleaseKbdTables(const KBDTABLES *);
+ void wayland_pointer_init(struct wl_pointer *wl_pointer);
+ void wayland_pointer_deinit(void);
+ void wayland_pointer_clear_constraint(void);
++void wayland_pointer_notify_leave(void);
+ 
+ 
+ /**********************************************************************
+diff --git a/dlls/winewayland.drv/window.c b/dlls/winewayland.drv/window.c
+index dced06a..1d48e43 100644
+--- a/dlls/winewayland.drv/window.c
++++ b/dlls/winewayland.drv/window.c
+@@ -1523,6 +1523,9 @@ LRESULT WAYLAND_WindowMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+          * window-thread lock order. */
+         NtUserExposeWindowSurface(hwnd, 0, NULL, 0);
+         return 0;
++    case WM_WAYLAND_POINTER_LEAVE:
++        wayland_pointer_notify_leave();
++        return 0;
+     default:
+         FIXME("got window msg %x hwnd %p wp %lx lp %lx\n", msg, hwnd, (long)wp, lp);
+         return 0;
+-- 
+2.53.0.697.g625c4fb2daa
+
