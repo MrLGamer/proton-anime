@@ -67,3 +67,6 @@ arm64/0008-ntdll-Report-executable-data-section-views-to-the-ARM64EC-emulator.pa
 arm64/0009-HACK-ntdll-Allow-DNA-and-NIKKE-ARM64-architecture.patch
 desktop/0007-winewayland-Send-the-tracked-mouse-leave-message-when-the-pointer-leaves-all-windows.patch
 desktop/0008-win32u-Draw-the-caption-and-frame-of-decorated-windows-in-a-dark-style.patch
+desktop/0009-winewayland-Send-keyboard-input-to-the-foreground-window-when-it-is-shown-inside-the-focused-one.patch
+desktop/0010-winewayland-Keep-a-popup-in-the-foreground-when-its-toplevel-gets-the-keyboard-focus.patch
+desktop/0011-winewayland-Activate-the-toplevel-when-one-of-its-popups-is-clicked.patch
