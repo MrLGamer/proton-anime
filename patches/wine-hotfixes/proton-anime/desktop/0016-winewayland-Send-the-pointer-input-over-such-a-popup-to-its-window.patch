@@ -1,0 +1,292 @@
+From 735c0c3047803fcf85a65ea4204473ab3fbf957c Mon Sep 17 00:00:00 2001
+From: MrLGamer <mrlgam3r@gmail.com>
+Date: Fri, 4 Dec 2026 23:51:32 +0100
+Subject: [PATCH] winewayland: Send the pointer input over such a popup to its
+ window.
+
+The popup also gets its cursor shown, as the pointer is never over a
+surface of its own process.
+---
+ dlls/winewayland.drv/wayland_pointer.c | 98 +++++++++++++++++++++++---
+ dlls/winewayland.drv/wayland_surface.c | 10 +++
+ dlls/winewayland.drv/waylanddrv.h      |  6 ++
+ dlls/winewayland.drv/window.c          |  3 +
+ 4 files changed, 107 insertions(+), 10 deletions(-)
+
+diff --git a/dlls/winewayland.drv/wayland_pointer.c b/dlls/winewayland.drv/wayland_pointer.c
+index 19e7c6d..c06b855 100644
+--- a/dlls/winewayland.drv/wayland_pointer.c
++++ b/dlls/winewayland.drv/wayland_pointer.c
+@@ -139,22 +139,34 @@ static void wayland_pointer_reset_frame(void)
+ static void pointer_handle_motion_internal(wl_fixed_t sx, wl_fixed_t sy)
+ {
+     struct wayland_pointer *pointer = &process_wayland.pointer;
++    static unsigned long long last_hosted_check;
+     struct wayland_pointer_frame *frame = &pointer->frame;
+-    RECT *window_rect;
+-    HWND hwnd;
++    RECT rect, *window_rect = &rect;
++    HWND hwnd, hosted_by;
+     POINT screen = { wl_fixed_to_double(sx), wl_fixed_to_double(sy) };
+     struct wayland_surface *surface;
+     struct wayland_win_data *data;
+ 
+-    if (!(hwnd = wayland_pointer_get_focused_hwnd())) return;
+-    if (!(data = wayland_win_data_get(hwnd))) return;
+-    if (!(surface = data->wayland_surface))
++    pthread_mutex_lock(&pointer->mutex);
++    hwnd = pointer->focused_hwnd;
++    hosted_by = pointer->hosted_by;
++    pthread_mutex_unlock(&pointer->mutex);
++
++    if (!hwnd) return;
++    if (hosted_by && wayland_time_ms() - last_hosted_check > 500)
++    {
++        last_hosted_check = wayland_time_ms();
++        if (wayland_get_remote_host(hwnd) != hosted_by)
++            NtUserPostMessage(hosted_by, WM_WAYLAND_HOSTED_WINDOW, 0, TRUE);
++    }
++    if (!(data = wayland_win_data_get(hosted_by ? hosted_by : hwnd))) return;
++    if (!(surface = data->wayland_surface) ||
++        (hosted_by && !wayland_surface_get_hosted_window_rect(surface, hwnd, &rect)))
+     {
+         wayland_win_data_release(data);
+         return;
+     }
+-
+-    window_rect = &surface->window.rect;
++    if (!hosted_by) rect = surface->window.rect;
+ 
+     screen = map_point_from_surface(surface, screen);
+     screen.x += window_rect->left;
+@@ -193,6 +205,7 @@ static void pointer_handle_motion(void *data, struct wl_pointer *wl_pointer,
+ }
+ 
+ static void wayland_set_cursor(HWND hwnd, HCURSOR hcursor, BOOL use_hcursor);
++static void wayland_pointer_apply_hosted_cursor(void);
+ static void pointer_handle_frame(void *data, struct wl_pointer *wl_pointer);
+ 
+ static void pointer_handle_enter(void *data, struct wl_pointer *wl_pointer,
+@@ -200,7 +213,8 @@ static void pointer_handle_enter(void *data, struct wl_pointer *wl_pointer,
+                                  wl_fixed_t sx, wl_fixed_t sy)
+ {
+     struct wayland_pointer *pointer = &process_wayland.pointer;
+-    HWND hwnd;
++    struct wayland_win_data *win_data;
++    HWND hwnd, hosted_by = NULL;
+ 
+     InterlockedExchange(&process_wayland.input_serial, serial);
+ 
+@@ -208,11 +222,14 @@ static void pointer_handle_enter(void *data, struct wl_pointer *wl_pointer,
+     /* The wl_surface user data remains valid and immutable for the whole
+      * lifetime of the object, so it's safe to access without locking. */
+     hwnd = wl_surface_get_user_data(wl_surface);
++    if ((win_data = wayland_win_data_get(hwnd))) wayland_win_data_release(win_data);
++    else hosted_by = wayland_get_remote_host(hwnd);
+ 
+     TRACE("hwnd=%p\n", hwnd);
+ 
+     pthread_mutex_lock(&pointer->mutex);
+     pointer->focused_hwnd = hwnd;
++    pointer->hosted_by = hosted_by;
+     pointer->enter_serial = serial;
+     pthread_mutex_unlock(&pointer->mutex);
+ 
+@@ -220,7 +237,8 @@ static void pointer_handle_enter(void *data, struct wl_pointer *wl_pointer,
+ 
+     /* The cursor is undefined at every enter, so we set it again with
+      * the latest information we have. */
+-    wayland_set_cursor(hwnd, NULL, FALSE);
++    if (hosted_by) wayland_pointer_apply_hosted_cursor();
++    else wayland_set_cursor(hwnd, NULL, FALSE);
+ 
+     /* Handle the enter as a motion, to account for cases where the
+      * window first appears beneath the pointer and won't get a separate
+@@ -243,6 +261,7 @@ static void pointer_handle_leave(void *data, struct wl_pointer *wl_pointer,
+ 
+     pthread_mutex_lock(&pointer->mutex);
+     pointer->focused_hwnd = NULL;
++    pointer->hosted_by = NULL;
+     pointer->enter_serial = 0;
+     pthread_mutex_unlock(&pointer->mutex);
+ 
+@@ -270,7 +289,7 @@ static void pointer_handle_button(void *data, struct wl_pointer *wl_pointer,
+ {
+     struct wayland_pointer *pointer = &process_wayland.pointer;
+     INPUT input = {0};
+-    HWND hwnd;
++    HWND hwnd, hosted_by;
+ 
+     InterlockedExchange(&process_wayland.input_serial, serial);
+ 
+@@ -304,6 +323,7 @@ static void pointer_handle_button(void *data, struct wl_pointer *wl_pointer,
+     }
+ 
+     pthread_mutex_lock(&pointer->mutex);
++    hosted_by = pointer->hosted_by;
+     pointer->button_serial = state == WL_POINTER_BUTTON_STATE_PRESSED ?
+                              serial : 0;
+     if (state == WL_POINTER_BUTTON_STATE_PRESSED)
+@@ -316,6 +336,9 @@ static void pointer_handle_button(void *data, struct wl_pointer *wl_pointer,
+ 
+     TRACE("hwnd=%p button=%#x state=%u\n", hwnd, button, state);
+ 
++    if (hosted_by && wayland_get_remote_host(hwnd) != hosted_by)
++        NtUserPostMessage(hosted_by, WM_WAYLAND_HOSTED_WINDOW, 0, TRUE);
++
+     NtUserSendHardwareInput(hwnd, 0, &input, 0);
+ }
+ 
+@@ -1109,6 +1132,20 @@ static enum wp_cursor_shape_device_v1_shape cursor_shape_from_info(ICONINFOEXW *
+     return shape;
+ }
+ 
++static UINT wayland_cursor_get_shape(HCURSOR hcursor)
++{
++    ICONINFOEXW info = {0};
++    UINT shape;
++
++    if (!process_wayland.wp_cursor_shape_manager_v1 || !hcursor || !get_icon_info(hcursor, &info))
++        return 0;
++    shape = cursor_shape_from_info(&info, wp_cursor_shape_manager_v1_get_version(
++                                           process_wayland.wp_cursor_shape_manager_v1));
++    if (info.hbmColor) NtGdiDeleteObjectApp(info.hbmColor);
++    if (info.hbmMask) NtGdiDeleteObjectApp(info.hbmMask);
++    return shape;
++}
++
+ static BOOL wayland_pointer_set_cursor_shape(HCURSOR hcursor)
+ {
+     struct wayland_pointer *pointer = &process_wayland.pointer;
+@@ -1343,10 +1380,51 @@ void wayland_pointer_clear_constraint(void)
+ /***********************************************************************
+  *           WAYLAND_SetCursor
+  */
++static void wayland_pointer_apply_hosted_cursor(void)
++{
++    struct wayland_pointer *pointer = &process_wayland.pointer;
++    UINT shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT;
++
++    if (!process_wayland.wp_cursor_shape_manager_v1) return;
++
++    pthread_mutex_lock(&pointer->mutex);
++    if (pointer->hosted_cursor_hwnd == pointer->focused_hwnd && pointer->hosted_cursor_shape)
++        shape = pointer->hosted_cursor_shape;
++    if (!pointer->wp_cursor_shape_device_v1)
++        pointer->wp_cursor_shape_device_v1 = wp_cursor_shape_manager_v1_get_pointer(
++                process_wayland.wp_cursor_shape_manager_v1, pointer->wl_pointer);
++    if (pointer->wp_cursor_shape_device_v1)
++    {
++        wp_cursor_shape_device_v1_set_shape(pointer->wp_cursor_shape_device_v1,
++                                            pointer->enter_serial, shape);
++        wayland_pointer_clear_cursor_surface();
++        wl_display_flush(process_wayland.wl_display);
++    }
++    pthread_mutex_unlock(&pointer->mutex);
++}
++
++void wayland_pointer_set_hosted_cursor(HWND hwnd, UINT shape)
++{
++    struct wayland_pointer *pointer = &process_wayland.pointer;
++    BOOL focused;
++
++    pthread_mutex_lock(&pointer->mutex);
++    pointer->hosted_cursor_hwnd = hwnd;
++    pointer->hosted_cursor_shape = shape;
++    focused = pointer->focused_hwnd == hwnd;
++    pthread_mutex_unlock(&pointer->mutex);
++
++    if (focused) wayland_pointer_apply_hosted_cursor();
++}
++
+ void WAYLAND_SetCursor(HWND hwnd, HCURSOR hcursor)
+ {
++    HWND host;
++
+     TRACE("hwnd=%p hcursor=%p\n", hwnd, hcursor);
+ 
++    if ((host = get_window_remote_host(hwnd)))
++        NtUserPostMessage(host, WM_WAYLAND_HOSTED_CURSOR, (WPARAM)hwnd, wayland_cursor_get_shape(hcursor));
+     wayland_set_cursor(hwnd, hcursor, TRUE);
+ }
+ 
+diff --git a/dlls/winewayland.drv/wayland_surface.c b/dlls/winewayland.drv/wayland_surface.c
+index 2491110..00b900e 100644
+--- a/dlls/winewayland.drv/wayland_surface.c
++++ b/dlls/winewayland.drv/wayland_surface.c
+@@ -4076,10 +4076,20 @@ void wayland_surface_add_hosted_window(struct wayland_surface *surface, HWND hwn
+     if (wayland_hwnd_dmabuf_surface_get(surface, hwnd, TRUE)) return;
+     if (!(hosted = wayland_hwnd_dmabuf_surface_create(surface, hwnd, TRUE))) return;
+     hosted->hosted = TRUE;
++    wl_surface_set_input_region(hosted->wl_surface, NULL);
+     surface->restack_overlays = TRUE;
+     NtUserPostMessage(hwnd, WM_WAYLAND_EXPOSE, 0, 0);
+ }
+ 
++BOOL wayland_surface_get_hosted_window_rect(struct wayland_surface *surface, HWND hwnd, RECT *rect)
++{
++    struct wayland_hwnd_dmabuf_surface *hosted;
++
++    if (!(hosted = wayland_hwnd_dmabuf_surface_get(surface, hwnd, TRUE)) || !hosted->hosted) return FALSE;
++    *rect = hosted->hosted_rect;
++    return TRUE;
++}
++
+ static BOOL wayland_surface_update_hosted_windows(struct wayland_surface *surface)
+ {
+     struct wayland_hwnd_dmabuf_surface *hosted, *next;
+diff --git a/dlls/winewayland.drv/waylanddrv.h b/dlls/winewayland.drv/waylanddrv.h
+index da0eac9..18bc332 100644
+--- a/dlls/winewayland.drv/waylanddrv.h
++++ b/dlls/winewayland.drv/waylanddrv.h
+@@ -92,6 +92,7 @@ enum wayland_window_message
+     WM_WAYLAND_ADD_DECORATION,
+     WM_WAYLAND_POINTER_LEAVE,
+     WM_WAYLAND_HOSTED_WINDOW,
++    WM_WAYLAND_HOSTED_CURSOR,
+ };
+ 
+ enum wayland_surface_config_state
+@@ -190,6 +191,9 @@ struct wayland_pointer
+     struct zwp_relative_pointer_v1 *zwp_relative_pointer_v1;
+     struct wp_cursor_shape_device_v1 *wp_cursor_shape_device_v1;
+     HWND focused_hwnd;
++    HWND hosted_by;
++    HWND hosted_cursor_hwnd;
++    UINT hosted_cursor_shape;
+     HWND constraint_hwnd;
+     BOOL pending_warp;
+     POINT warp;
+@@ -666,6 +670,7 @@ HWND wayland_get_host_hwnd(HWND hwnd);
+ HWND wayland_get_remote_host(HWND hwnd);
+ HWND *wayland_build_hwnd_list(void);
+ void wayland_surface_add_hosted_window(struct wayland_surface *surface, HWND hwnd);
++BOOL wayland_surface_get_hosted_window_rect(struct wayland_surface *surface, HWND hwnd, RECT *rect);
+ void wayland_surface_restack_overlays(struct wayland_surface *surface);
+ void wayland_activate_host(HWND hwnd);
+ void wayland_keyboard_sync_layout(HWND hwnd);
+@@ -796,6 +801,7 @@ void wayland_pointer_init(struct wl_pointer *wl_pointer);
+ void wayland_pointer_deinit(void);
+ void wayland_pointer_clear_constraint(void);
+ void wayland_pointer_notify_leave(void);
++void wayland_pointer_set_hosted_cursor(HWND hwnd, UINT shape);
+ 
+ 
+ /**********************************************************************
+diff --git a/dlls/winewayland.drv/window.c b/dlls/winewayland.drv/window.c
+index 3dc6419..2013dd4 100644
+--- a/dlls/winewayland.drv/window.c
++++ b/dlls/winewayland.drv/window.c
+@@ -1747,6 +1747,9 @@ LRESULT WAYLAND_WindowMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+     case WM_WAYLAND_POINTER_LEAVE:
+         wayland_pointer_notify_leave();
+         return 0;
++    case WM_WAYLAND_HOSTED_CURSOR:
++        wayland_pointer_set_hosted_cursor((HWND)wp, lp);
++        return 0;
+     case WM_WAYLAND_HOSTED_WINDOW:
+     {
+         struct wayland_win_data *data;
+-- 
+2.53.0.697.g625c4fb2daa
+

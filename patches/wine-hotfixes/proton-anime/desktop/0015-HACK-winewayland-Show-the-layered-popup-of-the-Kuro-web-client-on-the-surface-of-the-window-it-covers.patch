@@ -1,0 +1,617 @@
+From f0a2ff874961ee6956cad5f4cfacd773e3a6725a Mon Sep 17 00:00:00 2001
+From: MrLGamer <mrlgam3r@gmail.com>
+Date: Fri, 4 Dec 2026 23:51:32 +0100
+Subject: [PATCH] HACK: winewayland: Show the layered popup of the Kuro web
+ client on the surface of the window it covers.
+
+The web client of the Kuro games is a process of its own, so its popup became a toplevel that was backed with black when it was as large as the output.
+---
+ dlls/winewayland.drv/wayland_surface.c | 131 ++++++++++++++++--
+ dlls/winewayland.drv/waylanddrv.h      |  10 ++
+ dlls/winewayland.drv/window.c          | 181 ++++++++++++++++++++++++-
+ dlls/winewayland.drv/window_surface.c  |  18 +++
+ 4 files changed, 326 insertions(+), 14 deletions(-)
+
+diff --git a/dlls/winewayland.drv/wayland_surface.c b/dlls/winewayland.drv/wayland_surface.c
+index 60d2771..2491110 100644
+--- a/dlls/winewayland.drv/wayland_surface.c
++++ b/dlls/winewayland.drv/wayland_surface.c
+@@ -272,6 +272,8 @@ struct wayland_hwnd_dmabuf_surface
+     BOOL logged_first_import;
+     BOOL seen;
+     BOOL gdi_overlay;
++    BOOL hosted;
++    RECT hosted_rect;
+     BOOL direct;
+     BOOL linked;
+     BOOL sliced;
+@@ -862,6 +864,7 @@ static void wayland_hwnd_dmabuf_surface_destroy(struct wayland_hwnd_dmabuf_surfa
+         wayland_hwnd_dmabuf_buffer_reap(buffer);
+     wayland_hwnd_dmabuf_surface_clear_slices(surface);
+ 
++    if (surface->hosted) NtUserPostMessage(surface->hwnd, WM_WINE_UPDATEWINDOWSTATE, 0, 0);
+     if (surface->parent && surface->parent->direct_dmabuf_surface == surface)
+         surface->parent->direct_dmabuf_surface = NULL;
+     if (surface->linked) wl_list_remove(&surface->link);
+@@ -2422,13 +2425,8 @@ static void wayland_surface_reconfigure_subsurface(struct wayland_surface *surfa
+     if (surface->stack_below_parent)
+         wl_subsurface_place_below(surface->wl_subsurface,
+                                   toplevel_surface->wl_surface);
+-    else if (toplevel_data->client_surface && toplevel_data->client_surface->wl_subsurface &&
+-             toplevel_data->client_surface->stack_above_parent)
+-        wl_subsurface_place_above(surface->wl_subsurface,
+-                                  toplevel_data->client_surface->wl_surface);
+     else
+-        wl_subsurface_place_above(surface->wl_subsurface,
+-                                  toplevel_surface->wl_surface);
++        wayland_surface_restack_overlays(toplevel_surface);
+     wl_surface_commit(toplevel_surface->wl_surface);
+     memset(&surface->processing, 0, sizeof(surface->processing));
+ }
+@@ -3998,7 +3996,8 @@ static void wayland_surface_suspend_hwnd_dmabuf_consumers(struct wayland_surface
+     struct wayland_hwnd_dmabuf_surface *dmabuf_surface;
+ 
+     wl_list_for_each(dmabuf_surface, &surface->hwnd_dmabuf_surfaces, link)
+-        if (dmabuf_surface->consumer_state != WAYLAND_HWNDDMABUF_CONSUMER_SUSPENDED &&
++        if (!dmabuf_surface->hosted &&
++            dmabuf_surface->consumer_state != WAYLAND_HWNDDMABUF_CONSUMER_SUSPENDED &&
+             !wayland_hwnd_dmabuf_surface_send_consumer_state(dmabuf_surface,
+                     HWND_DMABUF_RELEASE_CONSUMER_SUSPENDED))
+             dmabuf_surface->consumer_state = WAYLAND_HWNDDMABUF_CONSUMER_SUSPENDED;
+@@ -4027,6 +4026,120 @@ static void wayland_surface_activate_hwnd_dmabuf_consumers(struct wayland_surfac
+         dmabuf_surface->consumer_state = WAYLAND_HWNDDMABUF_CONSUMER_ACTIVE;
+ }
+ 
++void wayland_surface_restack_overlays(struct wayland_surface *surface)
++{
++    struct wayland_win_data *data = wayland_win_data_get_nolock(surface->hwnd), *overlay_data;
++    struct wayland_hwnd_dmabuf_surface *hosted;
++    struct wl_surface *sibling = surface->wl_surface;
++    struct wayland_surface *overlay;
++    HWND *list;
++    UINT i;
++
++    surface->restack_overlays = FALSE;
++    if (data && data->client_surface && data->client_surface->wl_subsurface &&
++        data->client_surface->stack_above_parent)
++        sibling = data->client_surface->wl_surface;
++
++    if (!(list = wayland_build_hwnd_list())) return;
++    i = 0;
++    while (list[i] != HWND_BOTTOM) i++;
++    while (i--)
++    {
++        struct wl_subsurface *wl_subsurface = NULL;
++        struct wl_surface *wl_surface = NULL;
++
++        if ((hosted = wayland_hwnd_dmabuf_surface_get(surface, list[i], TRUE)) && hosted->hosted)
++        {
++            wl_subsurface = hosted->wl_subsurface;
++            wl_surface = hosted->wl_surface;
++        }
++        else if ((overlay_data = wayland_win_data_get_nolock(list[i])) &&
++                 (overlay = overlay_data->wayland_surface) &&
++                 overlay->role == WAYLAND_SURFACE_ROLE_SUBSURFACE && overlay->wl_subsurface &&
++                 overlay->toplevel_hwnd == surface->hwnd && !overlay->stack_below_parent)
++        {
++            wl_subsurface = overlay->wl_subsurface;
++            wl_surface = overlay->wl_surface;
++        }
++        if (!wl_subsurface) continue;
++        wl_subsurface_place_above(wl_subsurface, sibling);
++        sibling = wl_surface;
++    }
++    free(list);
++}
++
++void wayland_surface_add_hosted_window(struct wayland_surface *surface, HWND hwnd)
++{
++    struct wayland_hwnd_dmabuf_surface *hosted;
++
++    if (!wayland_surface_is_toplevel(surface) || wayland_get_remote_host(hwnd) != surface->hwnd) return;
++    if (wayland_hwnd_dmabuf_surface_get(surface, hwnd, TRUE)) return;
++    if (!(hosted = wayland_hwnd_dmabuf_surface_create(surface, hwnd, TRUE))) return;
++    hosted->hosted = TRUE;
++    surface->restack_overlays = TRUE;
++    NtUserPostMessage(hwnd, WM_WAYLAND_EXPOSE, 0, 0);
++}
++
++static BOOL wayland_surface_update_hosted_windows(struct wayland_surface *surface)
++{
++    struct wayland_hwnd_dmabuf_surface *hosted, *next;
++    struct wayland_hwnd_dmabuf_buffer *buffer, *buffer_next;
++    hwnd_dmabuf_frame_info_t info = {0};
++    BOOL created, attached, changed = FALSE;
++    int x, y, width, height, source_width, source_height;
++    RECT rect;
++
++    wl_list_for_each_safe(hosted, next, &surface->hwnd_dmabuf_surfaces, link)
++    {
++        if (!hosted->hosted) continue;
++
++        if (wayland_get_remote_host(hosted->hwnd) != surface->hwnd ||
++            !NtUserGetWindowRect(hosted->hwnd, &rect, NtUserGetWinMonitorDpi(hosted->hwnd, MDT_RAW_DPI)))
++        {
++            wayland_hwnd_dmabuf_surface_destroy(hosted);
++            changed = TRUE;
++            continue;
++        }
++
++        wl_list_for_each_safe(buffer, buffer_next, &hosted->buffers, link)
++            if (buffer->released) wayland_hwnd_dmabuf_buffer_reap(buffer);
++
++        wayland_hwnd_dmabuf_surface_import_buffer(hosted, &info, &created, &attached);
++        if (!hosted->current) continue;
++        if (attached) wayland_hwnd_dmabuf_attach_current(hosted);
++        else if (EqualRect(&rect, &hosted->hosted_rect)) continue;
++
++        hosted->hosted_rect = rect;
++        OffsetRect(&rect, -surface->window.rect.left, -surface->window.rect.top);
++        wayland_surface_coords_from_window(surface, rect.left, rect.top, &x, &y);
++        wayland_surface_coords_from_window(surface, rect.right - rect.left, rect.bottom - rect.top,
++                                           &width, &height);
++
++        source_width = max(1, min(rect.right - rect.left, hosted->current->width));
++        source_height = max(1, min(rect.bottom - rect.top, hosted->current->height));
++
++        wl_subsurface_set_position(hosted->wl_subsurface, x, y);
++        wp_viewport_set_source(hosted->wp_viewport, 0, 0, wl_fixed_from_int(source_width),
++                               wl_fixed_from_int(source_height));
++        wp_viewport_set_destination(hosted->wp_viewport, max(1, width), max(1, height));
++        wl_surface_commit(hosted->wl_surface);
++        if (attached)
++        {
++            wayland_hwnd_dmabuf_buffer_add_commit_ref(hosted->current);
++            hosted->current_committed = TRUE;
++        }
++        changed = TRUE;
++    }
++
++    if (surface->restack_overlays)
++    {
++        wayland_surface_restack_overlays(surface);
++        changed = TRUE;
++    }
++
++    return changed;
++}
++
+ void wayland_surface_update_hwnd_dmabufs(struct wayland_surface *surface)
+ {
+     hwnd_dmabuf_frame_info_t stack_frames[16], *frames = stack_frames;
+@@ -4049,13 +4162,15 @@ void wayland_surface_update_hwnd_dmabufs(struct wayland_surface *surface)
+     if (surface->role == WAYLAND_SURFACE_ROLE_TOPLEVEL && surface->window.minimized)
+         return;
+ 
++    if (wayland_surface_update_hosted_windows(surface)) wl_surface_commit(surface->wl_surface);
++
+     /* Import is driven by producer wakes (WM_WAYLAND_DMABUF_FRAME) at the producer's
+      * self-paced rate, regardless of whether our toplevel is presented. We do not pace
+      * to a frame callback on our surface: the compositor stops firing it when the surface
+      * is not in front, stalling delivery while another window (e.g. a game) is active. */
+ 
+     wl_list_for_each(dmabuf_surface, &surface->hwnd_dmabuf_surfaces, link)
+-        dmabuf_surface->seen = FALSE;
++        dmabuf_surface->seen = dmabuf_surface->hosted;
+ 
+     status = wine_hwnd_dmabuf_list(surface->hwnd, frames, ARRAY_SIZE(stack_frames), &total, &count);
+     if (status != HWND_DMABUF_OK)
+diff --git a/dlls/winewayland.drv/waylanddrv.h b/dlls/winewayland.drv/waylanddrv.h
+index a2dfbe0..da0eac9 100644
+--- a/dlls/winewayland.drv/waylanddrv.h
++++ b/dlls/winewayland.drv/waylanddrv.h
+@@ -91,6 +91,7 @@ enum wayland_window_message
+     WM_WAYLAND_RECALC_CLIENT_RECT,
+     WM_WAYLAND_ADD_DECORATION,
+     WM_WAYLAND_POINTER_LEAVE,
++    WM_WAYLAND_HOSTED_WINDOW,
+ };
+ 
+ enum wayland_surface_config_state
+@@ -569,6 +570,7 @@ struct wayland_surface
+     int carrier_width, carrier_height;
+     HRGN child_region;
+     BOOL shaped;
++    BOOL restack_overlays;
+     BOOL occlusion_clipped;
+     struct wayland_window_config window, comitted;
+     RECT geometry;
+@@ -661,6 +663,10 @@ BOOL wayland_is_popup_menu_class(HWND hwnd);
+ BOOL wayland_is_menu_popup_candidate(HWND hwnd);
+ BOOL wayland_is_menu_popup(HWND hwnd);
+ HWND wayland_get_host_hwnd(HWND hwnd);
++HWND wayland_get_remote_host(HWND hwnd);
++HWND *wayland_build_hwnd_list(void);
++void wayland_surface_add_hosted_window(struct wayland_surface *surface, HWND hwnd);
++void wayland_surface_restack_overlays(struct wayland_surface *surface);
+ void wayland_activate_host(HWND hwnd);
+ void wayland_keyboard_sync_layout(HWND hwnd);
+ BOOL wayland_is_layer_menu_hwnd(HWND hwnd);
+@@ -736,7 +742,10 @@ struct wayland_win_data
+     BOOL is_fullscreen;
+     BOOL managed;
+     BOOL overlay;
++    HWND hosting;
++    HWND remote_host;
+     BOOL layered_attribs_set;
++    BOOL layer_set;
+     int ime_ref;
+     BOOL ime_enabled;
+     int num_ime_children;
+@@ -759,6 +768,7 @@ void wayland_client_surfaces_attach(struct wayland_win_data *data, HWND toplevel
+ BOOL set_window_surface_contents(HWND hwnd, struct wayland_shm_buffer *shm_buffer,
+                                  HRGN damage_region, BOOL content_over_producer);
+ struct wayland_shm_buffer *get_window_surface_contents(HWND hwnd);
++HWND get_window_remote_host(HWND hwnd);
+ void ensure_window_surface_contents(HWND hwnd);
+ void wayland_window_init(void);
+ BOOL wayland_is_popup_menu_class(HWND hwnd);
+diff --git a/dlls/winewayland.drv/window.c b/dlls/winewayland.drv/window.c
+index 00fc7dc..3dc6419 100644
+--- a/dlls/winewayland.drv/window.c
++++ b/dlls/winewayland.drv/window.c
+@@ -60,6 +60,10 @@ static BOOL window_surface_has_hwnd_dmabuf_content(HWND hwnd);
+ 
+ static const WCHAR frameless_window_prop[] =
+     {'_','_','w','i','n','e','_','w','i','n','3','2','u','_','f','r','a','m','e','l','e','s','s',0};
++static const WCHAR hosting_prop[] =
++    {'_','_','w','i','n','e','_','w','a','y','l','a','n','d','_','h','o','s','t','i','n','g',0};
++static const WCHAR host_prop[] =
++    {'_','_','w','i','n','e','_','w','a','y','l','a','n','d','_','h','o','s','t',0};
+ static const WCHAR layer_menu_hwnd_prop[] =
+     {'_','_','w','i','n','e','_','w','a','y','l','a','n','d','_','l','a','y','e','r','_','m','e','n','u',0};
+ static const WCHAR layer_menu_restore_hwnd_prop[] =
+@@ -128,6 +132,12 @@ static void wayland_win_data_destroy(struct wayland_win_data *data)
+ 
+     pthread_mutex_unlock(&win_data_mutex);
+ 
++    if (data->remote_host)
++    {
++        NtUserRemoveProp(data->hwnd, host_prop);
++        NtUserPostMessage(data->remote_host, WM_WAYLAND_HOSTED_WINDOW, (WPARAM)data->hwnd, TRUE);
++    }
++
+     if (data->stashed_client) client_surface_release(&data->stashed_client->client);
+     if (data->wayland_surface) wayland_surface_destroy(data->wayland_surface);
+     if (data->window_contents) wayland_shm_buffer_unref(data->window_contents);
+@@ -379,6 +389,110 @@ static HWND get_fullscreen_backing_parent(HWND hwnd, HWND insert_after, BOOL ful
+     return parent;
+ }
+ 
++static void update_owned_windows(HWND owner, BOOL local)
++{
++    HWND *list;
++    UINT i;
++
++    if (!(list = wayland_build_hwnd_list())) return;
++    for (i = 0; list[i] != HWND_BOTTOM; i++)
++        if (NtUserGetWindowRelative(list[i], GW_OWNER) == owner &&
++            ((DWORD)(ULONG_PTR)NtUserQueryWindow(list[i], WindowProcess) == GetCurrentProcessId()) == local)
++            NtUserPostMessage(list[i], WM_WINE_UPDATEWINDOWSTATE, 0, 0);
++    free(list);
++}
++
++static void wayland_win_data_set_remote_host(struct wayland_win_data *data, HWND host)
++{
++    HWND old_host = data->remote_host;
++
++    if (old_host != host)
++    {
++        data->remote_host = host;
++        if (host) NtUserSetProp(data->hwnd, host_prop, host);
++        else NtUserRemoveProp(data->hwnd, host_prop);
++        if (old_host)
++        {
++            NtUserPostMessage(old_host, WM_WAYLAND_HOSTED_WINDOW, (WPARAM)data->hwnd, TRUE);
++            NtUserPostMessage(data->hwnd, WM_WAYLAND_EXPOSE, 0, 0);
++        }
++        update_owned_windows(data->hwnd, TRUE);
++    }
++    if (host) NtUserPostMessage(host, WM_WAYLAND_HOSTED_WINDOW, (WPARAM)data->hwnd, TRUE);
++}
++
++static void wayland_win_data_set_hosting(struct wayland_win_data *data, HWND host)
++{
++    if (data->hosting == host) return;
++    data->hosting = host;
++    if (host) NtUserSetProp(data->hwnd, hosting_prop, host);
++    else NtUserRemoveProp(data->hwnd, hosting_prop);
++    update_owned_windows(data->hwnd, FALSE);
++}
++
++static HWND get_hosting_toplevel(HWND hwnd)
++{
++    HWND host = wayland_get_host_hwnd(hwnd);
++    struct wayland_win_data *data;
++    BOOL toplevel;
++
++    if (host == hwnd || !(data = wayland_win_data_get(host))) return NULL;
++    toplevel = data->wayland_surface && wayland_surface_is_toplevel(data->wayland_surface);
++    wayland_win_data_release(data);
++
++    return toplevel ? host : NULL;
++}
++
++static BOOL is_kuro_web_client(void)
++{
++    static const WCHAR clientW[] = u"KRWebClient.exe";
++    const WCHAR *p, *name = NtCurrentTeb()->Peb->ProcessParameters->ImagePathName.Buffer;
++
++    if (!name) return FALSE;
++    if ((p = wcsrchr(name, '/'))) name = p + 1;
++    if ((p = wcsrchr(name, '\\'))) name = p + 1;
++    return !wcsicmp(name, clientW);
++}
++
++static HWND get_remote_host(HWND hwnd, const struct window_rects *rects, BOOL fullscreen)
++{
++    DWORD style = NtUserGetWindowLongW(hwnd, GWL_STYLE);
++    HWND host, owner = NtUserGetWindowRelative(hwnd, GW_OWNER);
++    UINT dpi = NtUserGetWinMonitorDpi(hwnd, MDT_RAW_DPI);
++    struct wayland_win_data *data;
++    RECT client;
++
++    if (!owner || owner == NtUserGetDesktopWindow()) return NULL;
++    if (!(style & WS_VISIBLE) || !(style & WS_POPUP)) return NULL;
++    if ((style & WS_CAPTION) == WS_CAPTION || (style & WS_THICKFRAME)) return NULL;
++    if ((DWORD)(ULONG_PTR)NtUserQueryWindow(owner, WindowProcess) == GetCurrentProcessId())
++    {
++        if (!(data = wayland_win_data_get(owner))) return NULL;
++        host = data->remote_host;
++        wayland_win_data_release(data);
++        return host;
++    }
++    if (!is_kuro_web_client()) return NULL;
++    if (!(NtUserGetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED)) return NULL;
++    if (NtUserGetLayeredWindowAttributes(hwnd, NULL, NULL, NULL)) return NULL;
++    if (!(host = NtUserGetProp(owner, hosting_prop))) return NULL;
++    if (!NtUserGetClientRect(host, &client, dpi)) return NULL;
++    if (client.right != rects->window.right - rects->window.left ||
++        client.bottom != rects->window.bottom - rects->window.top)
++        return NULL;
++    if (!fullscreen)
++    {
++        NtUserMapWindowPoints(host, 0, (POINT *)&client, 2, dpi);
++        if (!EqualRect(&rects->window, &client)) return NULL;
++    }
++    return host;
++}
++
++HWND wayland_get_remote_host(HWND hwnd)
++{
++    return NtUserGetProp(hwnd, host_prop);
++}
++
+ static HWND get_overlay_host(HWND hwnd, const struct window_rects *rects)
+ {
+     DWORD style = NtUserGetWindowLongW(hwnd, GWL_STYLE), flags;
+@@ -426,6 +540,7 @@ static BOOL wayland_win_data_create_wayland_surface(struct wayland_win_data *dat
+     surface = data->wayland_surface;
+ 
+     layer_set = !(exstyle & WS_EX_LAYERED) || data->layered_attribs_set;
++    data->layer_set = layer_set;
+     visible = ((style & WS_VISIBLE) == WS_VISIBLE);
+ 
+     /* if a window is layered and visible but doesn't have attributes set,
+@@ -433,6 +548,8 @@ static BOOL wayland_win_data_create_wayland_surface(struct wayland_win_data *dat
+     if (!surface || !surface->window.visible)
+         visible = visible && layer_set;
+ 
++    if (data->remote_host) visible = FALSE;
++
+     /* A fullscreen renderer may hide and show the same HWND synchronously while
+      * focus changes. Preserve its established presentation tree. Explicit hides
+      * of minimized windows or non-rendering windows still unmap them. */
+@@ -543,6 +660,11 @@ static BOOL wayland_win_data_create_wayland_surface(struct wayland_win_data *dat
+         wayland_client_surfaces_attach(data, NULL);
+     wayland_surface_sync_window_regions(surface, window_surface);
+ 
++    if (role == WAYLAND_SURFACE_ROLE_TOPLEVEL) wayland_win_data_set_hosting(data, data->hwnd);
++    else if (role == WAYLAND_SURFACE_ROLE_SUBSURFACE && data->overlay)
++        wayland_win_data_set_hosting(data, get_hosting_toplevel(data->hwnd));
++    else wayland_win_data_set_hosting(data, NULL);
++
+     /* Size/position changes affect the effective pointer constraint, so update
+      * it as needed. */
+     if (data->hwnd == NtUserGetForegroundWindow()) reapply_cursor_clipping();
+@@ -727,7 +849,7 @@ static BOOL is_managed(HWND hwnd)
+     return ret;
+ }
+ 
+-static HWND *build_hwnd_list(void)
++HWND *wayland_build_hwnd_list(void)
+ {
+     NTSTATUS status;
+     HWND *list;
+@@ -749,7 +871,7 @@ static BOOL has_owned_popups(HWND hwnd)
+     UINT i;
+     BOOL ret = FALSE;
+ 
+-    if (!(list = build_hwnd_list())) return FALSE;
++    if (!(list = wayland_build_hwnd_list())) return FALSE;
+ 
+     for (i = 0; list[i] != HWND_BOTTOM; i++)
+     {
+@@ -943,7 +1065,13 @@ HWND wayland_get_host_hwnd(HWND hwnd)
+ 
+     for (depth = 0; depth < 16; depth++)
+     {
+-        if (!hwnd || !(data = wayland_win_data_get(hwnd))) break;
++        if (!hwnd) break;
++        if (!(data = wayland_win_data_get(hwnd)))
++        {
++            if (!(host = wayland_get_remote_host(hwnd)) || host == hwnd) break;
++            hwnd = host;
++            continue;
++        }
+         host = NULL;
+         if ((surface = data->wayland_surface))
+         {
+@@ -1097,7 +1225,7 @@ void WAYLAND_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+                               const struct window_rects *new_rects, struct window_surface *surface)
+ {
+     HWND toplevel = NtUserGetAncestor(hwnd, GA_ROOT), owner = NULL, menu_popup_owner = NULL;
+-    HWND backing_parent, overlay_host, ancestor;
++    HWND backing_parent, overlay_host, remote_host, ancestor;
+     struct wayland_surface *toplevel_surface = NULL, *owner_surface = NULL;
+     struct wayland_win_data *data, *toplevel_data, *owner_data;
+     BOOL managed, fullscreen = swp_flags & WINE_SWP_FULLSCREEN;
+@@ -1116,6 +1244,8 @@ void WAYLAND_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+ 
+     backing_parent = get_fullscreen_backing_parent(hwnd, insert_after, fullscreen);
+     overlay_host = backing_parent || !surface ? NULL : get_overlay_host(hwnd, new_rects);
++    remote_host = backing_parent || overlay_host || !surface ? NULL
++                  : get_remote_host(hwnd, new_rects, fullscreen);
+ 
+     /* Get the managed state with win_data unlocked, as is_window_managed
+      * may need to query win_data information about other HWNDs and thus
+@@ -1136,6 +1266,12 @@ void WAYLAND_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+         toplevel = overlay_host;
+         owner = NULL;
+     }
++    else if (remote_host)
++    {
++        managed = FALSE;
++        toplevel = NULL;
++        owner = NULL;
++    }
+     else if ((tray_menu || notification) && surface && process_wayland.zwlr_layer_shell_v1)
+     {
+         managed = FALSE;
+@@ -1187,6 +1323,7 @@ void WAYLAND_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+     data->is_fullscreen = fullscreen;
+     data->managed = managed;
+     data->overlay = overlay_host && toplevel_surface;
++    wayland_win_data_set_remote_host(data, remote_host);
+ 
+     if (!surface)
+     {
+@@ -1610,6 +1747,22 @@ LRESULT WAYLAND_WindowMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+     case WM_WAYLAND_POINTER_LEAVE:
+         wayland_pointer_notify_leave();
+         return 0;
++    case WM_WAYLAND_HOSTED_WINDOW:
++    {
++        struct wayland_win_data *data;
++
++        if ((data = wayland_win_data_get(hwnd)))
++        {
++            if (data->wayland_surface)
++            {
++                if (wp) wayland_surface_add_hosted_window(data->wayland_surface, (HWND)wp);
++                if (lp) data->wayland_surface->restack_overlays = TRUE;
++            }
++            wayland_win_data_release(data);
++        }
++        ensure_window_surface_contents(hwnd);
++        return 0;
++    }
+     default:
+         FIXME("got window msg %x hwnd %p wp %lx lp %lx\n", msg, hwnd, (long)wp, lp);
+         return 0;
+@@ -1911,7 +2064,7 @@ BOOL WAYLAND_GetWindowStateUpdates(HWND hwnd, UINT *state_cmd, UINT *swp_flags,
+     struct wayland_win_data *data;
+     DWORD style;
+     HWND focused_hwnd, old_foreground;
+-    BOOL ret, host_minimize_supported = TRUE;
++    BOOL ret, hosted, host_minimize_supported = TRUE;
+ 
+     /* win32u uses a second call with NULL outputs to release any host state
+      * lock acquired by the first call. Wine-Wayland does not acquire one. */
+@@ -1940,9 +2093,12 @@ BOOL WAYLAND_GetWindowStateUpdates(HWND hwnd, UINT *state_cmd, UINT *swp_flags,
+ 
+     if ((surface = data->wayland_surface) && wayland_surface_is_toplevel(surface))
+         host_minimize_supported = wayland_surface_supports_minimize(surface);
++    hosted = data->remote_host != NULL;
+ 
+     wayland_win_data_release(data);
+ 
++    if (hosted) return ret;
++
+     /* in these cases we dont need to update the window focus, borrowed from winemac */
+     if (!(style & WS_VISIBLE)) return ret;
+     if ((style & (WS_POPUP | WS_CHILD)) == WS_CHILD) return ret;
+@@ -2111,7 +2267,8 @@ BOOL set_window_surface_contents(HWND hwnd, struct wayland_shm_buffer *shm_buffe
+     content_over_changed = data->content_over_producer != content_over_producer;
+     data->content_over_producer = content_over_producer;
+ 
+-    if ((wayland_surface = data->wayland_surface))
++    if (data->remote_host) committed = TRUE;
++    else if ((wayland_surface = data->wayland_surface))
+     {
+         if (wayland_surface->role == WAYLAND_SURFACE_ROLE_TOPLEVEL &&
+             wayland_surface->window.minimized)
+@@ -2185,6 +2342,18 @@ BOOL set_window_surface_contents(HWND hwnd, struct wayland_shm_buffer *shm_buffe
+     return committed;
+ }
+ 
++HWND get_window_remote_host(HWND hwnd)
++{
++    struct wayland_win_data *data;
++    HWND host;
++
++    if (!(data = wayland_win_data_get(hwnd))) return NULL;
++    host = data->layer_set ? data->remote_host : NULL;
++    wayland_win_data_release(data);
++
++    return host;
++}
++
+ struct wayland_shm_buffer *get_window_surface_contents(HWND hwnd)
+ {
+     struct wayland_shm_buffer *shm_buffer;
+diff --git a/dlls/winewayland.drv/window_surface.c b/dlls/winewayland.drv/window_surface.c
+index 76bd90a..c3a94ae 100644
+--- a/dlls/winewayland.drv/window_surface.c
++++ b/dlls/winewayland.drv/window_surface.c
+@@ -84,6 +84,7 @@ struct wayland_window_surface
+     struct wayland_gdi_overlay_producer gdi_overlay;
+     BOOL layered;
+     BOOL occlusion_clipped;
++    BOOL hosted;
+ };
+ 
+ static LONGLONG volatile gdi_overlay_next_producer_id;
+@@ -1213,6 +1214,8 @@ static BOOL wayland_window_surface_flush(struct window_surface *window_surface,
+     HRGN gdi_over_region, gdi_over_paint_region;
+     HRGN copy_from_window_region = NULL;
+     HRGN self_paint_clip = NULL, clip_region = window_surface->clip_region;
++    HRGN hosted_region = NULL;
++    HWND remote_host;
+     uint32_t buffer_format;
+     BYTE alpha = 0xff;
+ 
+@@ -1324,8 +1327,22 @@ static BOOL wayland_window_surface_flush(struct window_surface *window_surface,
+         gdi_over_region = merged_gdi_over_region;
+     }
+ 
++    remote_host = get_window_remote_host(window_surface->hwnd);
++    if (wws->hosted && !remote_host)
++        wayland_gdi_overlay_update(window_surface->hwnd, &wws->gdi_overlay, shm_buffer, dirty, NULL, NULL);
++    wws->hosted = remote_host != NULL;
++    if (remote_host && (hosted_region = NtGdiCreateRectRgn(0, 0, surface_rect.right, surface_rect.bottom)))
++    {
++        if (buffer_format == WL_SHM_FORMAT_XRGB8888)
++            wayland_shm_buffer_apply_alpha(shm_buffer, copy_from_window_region, 0xff);
++        gdi_over_region = gdi_over_paint_region = hosted_region;
++    }
++
+     overlay_flushed = wayland_gdi_overlay_update(window_surface->hwnd, &wws->gdi_overlay, shm_buffer, dirty,
+                                                  gdi_over_region, gdi_over_paint_region);
++    if (hosted_region &&
++        !NtUserPostMessage(remote_host, WM_WAYLAND_HOSTED_WINDOW, (WPARAM)window_surface->hwnd, FALSE))
++        NtUserPostMessage(window_surface->hwnd, WM_WINE_UPDATEWINDOWSTATE, 0, 0);
+     /* Child overlays and same-window GDI both take precedence over native pixels. */
+     content_over_producer = wws->gdi_overlay.slots_created || window_surface->self_painted_region;
+     if (wws->occlusion_clipped)
+@@ -1344,6 +1361,7 @@ static BOOL wayland_window_surface_flush(struct window_surface *window_surface,
+     wl_display_flush(process_wayland.wl_display);
+ 
+ done:
++    if (hosted_region) NtGdiDeleteObjectApp(hosted_region);
+     if (self_paint_clip) NtGdiDeleteObjectApp(self_paint_clip);
+     if (merged_gdi_over_region && merged_gdi_over_region != window_surface->gdi_over_producer_region &&
+         merged_gdi_over_region != occluded_region)
+-- 
+2.53.0.697.g625c4fb2daa
+
