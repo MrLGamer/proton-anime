@@ -1,0 +1,30 @@
+From 9058bfe91b00ef0257abd4dc33ce558cea7c346f Mon Sep 17 00:00:00 2001
+From: MrLGamer <mrlgam3r@gmail.com>
+Date: Fri, 4 Dec 2026 16:55:49 +0100
+Subject: [PATCH] winewayland: Keep a popup in the foreground when its toplevel
+ gets the keyboard focus.
+
+A popup lost its activation to its toplevel whenever the compositor gave
+that toplevel the keyboard focus.
+---
+ dlls/winewayland.drv/window.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/winewayland.drv/window.c b/dlls/winewayland.drv/window.c
+index 8de0f63..9304a63 100644
+--- a/dlls/winewayland.drv/window.c
++++ b/dlls/winewayland.drv/window.c
+@@ -1906,7 +1906,9 @@ BOOL WAYLAND_GetWindowStateUpdates(HWND hwnd, UINT *state_cmd, UINT *swp_flags,
+     }
+     else if (focused_hwnd != hwnd) focused_hwnd = NULL;
+ 
+-    if (!*foreground && old_foreground != focused_hwnd) *foreground = focused_hwnd;
++    if (!*foreground && old_foreground != focused_hwnd &&
++        wayland_get_host_hwnd(old_foreground) != focused_hwnd)
++        *foreground = focused_hwnd;
+ 
+     TRACE_(focus)("state update %p: foreground %p, host keyboard focus %p -> new foreground %p\n",
+                   hwnd, old_foreground, focused_hwnd, *foreground);
+-- 
+2.53.0.697.g625c4fb2daa
+

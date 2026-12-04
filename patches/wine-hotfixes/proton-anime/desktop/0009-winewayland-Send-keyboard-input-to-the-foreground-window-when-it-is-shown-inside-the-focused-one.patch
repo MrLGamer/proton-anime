@@ -1,0 +1,156 @@
+From 83b9fdd6b3c0eadf9febb22e5e9b91e9b22917ee Mon Sep 17 00:00:00 2001
+From: MrLGamer <mrlgam3r@gmail.com>
+Date: Fri, 4 Dec 2026 16:55:49 +0100
+Subject: [PATCH] winewayland: Send keyboard input to the foreground window
+ when it is shown inside the focused one.
+
+Keys were queued to the thread of the window that has the keyboard focus,
+which dropped them while a popup or subsurface of another thread was in the
+foreground.
+---
+ dlls/winewayland.drv/wayland_keyboard.c | 40 +++++++++++++++++++++----
+ dlls/winewayland.drv/waylanddrv.h       |  2 ++
+ dlls/winewayland.drv/window.c           | 28 +++++++++++++++++
+ 3 files changed, 65 insertions(+), 5 deletions(-)
+
+diff --git a/dlls/winewayland.drv/wayland_keyboard.c b/dlls/winewayland.drv/wayland_keyboard.c
+index b461590..6a47855 100644
+--- a/dlls/winewayland.drv/wayland_keyboard.c
++++ b/dlls/winewayland.drv/wayland_keyboard.c
+@@ -801,6 +801,37 @@ static void add_xkb_layout(const char *xkb_layout, struct xkb_keymap *xkb_keymap
+     list_add_tail(&xkb_layouts, &layout->entry);
+ }
+ 
++static HWND get_input_hwnd(HWND hwnd)
++{
++    HWND foreground = NtUserGetForegroundWindow();
++
++    if (foreground && foreground != hwnd && wayland_get_host_hwnd(foreground) == hwnd) return foreground;
++    return hwnd;
++}
++
++static void post_layout_change(HWND hwnd)
++{
++    HWND input_hwnd = get_input_hwnd(hwnd);
++
++    NtUserPostMessage(hwnd, WM_INPUTLANGCHANGEREQUEST, 0, (LPARAM)keyboard_hkl);
++    if (NtUserGetWindowThread(input_hwnd, NULL) != NtUserGetWindowThread(hwnd, NULL))
++        NtUserPostMessage(input_hwnd, WM_INPUTLANGCHANGEREQUEST, 0, (LPARAM)keyboard_hkl);
++}
++
++void wayland_keyboard_sync_layout(HWND hwnd)
++{
++    struct wayland_keyboard *keyboard = &process_wayland.keyboard;
++    HWND focused;
++
++    pthread_mutex_lock(&keyboard->mutex);
++    focused = keyboard->focused_hwnd;
++    pthread_mutex_unlock(&keyboard->mutex);
++
++    if (!focused || get_input_hwnd(focused) != hwnd) return;
++    if (NtUserGetWindowThread(focused, NULL) == NtUserGetWindowThread(hwnd, NULL)) return;
++    NtUserPostMessage(hwnd, WM_INPUTLANGCHANGEREQUEST, 0, (LPARAM)keyboard_hkl);
++}
++
+ static void set_current_xkb_group(xkb_layout_index_t xkb_group)
+ {
+     struct wayland_keyboard *keyboard = &process_wayland.keyboard;
+@@ -829,9 +860,7 @@ static void set_current_xkb_group(xkb_layout_index_t xkb_group)
+     keyboard_hkl = hkl;
+ 
+     TRACE("Changing keyboard layout to %p\n", hkl);
+-    if (keyboard->focused_hwnd)
+-        NtUserPostMessage(keyboard->focused_hwnd, WM_INPUTLANGCHANGEREQUEST, 0 /*FIXME*/,
+-                          (LPARAM)keyboard_hkl);
++    if (keyboard->focused_hwnd) post_layout_change(keyboard->focused_hwnd);
+ }
+ 
+ static BOOL find_xkb_layout_variant(const char *name, const char **layout, const char **variant)
+@@ -1001,7 +1030,7 @@ static void keyboard_handle_enter(void *private, struct wl_keyboard *wl_keyboard
+ 
+     TRACE_(focus)("host keyboard enter %p, foreground %p\n", hwnd, NtUserGetForegroundWindow());
+ 
+-    NtUserPostMessage(hwnd, WM_INPUTLANGCHANGEREQUEST, 0 /*FIXME*/, (LPARAM)keyboard_hkl);
++    post_layout_change(hwnd);
+     NtUserPostMessage(hwnd, WM_WINE_WINDOW_STATE_CHANGED, 0, 0);
+ 
+     if (!(data = wayland_win_data_get(hwnd))) return;
+@@ -1055,7 +1084,7 @@ static void keyboard_handle_leave(void *private, struct wl_keyboard *wl_keyboard
+ 
+     /* The spec for the leave event tells us to treat all keys as released,
+      * and for any key repetition to stop. */
+-    release_all_keys(hwnd);
++    release_all_keys(get_input_hwnd(hwnd));
+ 
+     foreground = NtUserGetForegroundWindow();
+     if (wayland_is_layer_menu_hwnd(hwnd))
+@@ -1166,6 +1195,7 @@ static void keyboard_handle_key(void *data, struct wl_keyboard *wl_keyboard,
+     InterlockedExchange(&process_wayland.input_serial, serial);
+ 
+     if (!(hwnd = wayland_keyboard_get_focused_hwnd())) return;
++    hwnd = get_input_hwnd(hwnd);
+ 
+     TRACE_(key)("serial=%u hwnd=%p key=%d scan=%#x state=%#x\n", serial, hwnd, key, scan, state);
+ 
+diff --git a/dlls/winewayland.drv/waylanddrv.h b/dlls/winewayland.drv/waylanddrv.h
+index 8081a33..02fae7b 100644
+--- a/dlls/winewayland.drv/waylanddrv.h
++++ b/dlls/winewayland.drv/waylanddrv.h
+@@ -659,6 +659,8 @@ void wayland_surface_sync_alpha(struct wayland_surface *surface);
+ BOOL wayland_is_popup_menu_class(HWND hwnd);
+ BOOL wayland_is_menu_popup_candidate(HWND hwnd);
+ BOOL wayland_is_menu_popup(HWND hwnd);
++HWND wayland_get_host_hwnd(HWND hwnd);
++void wayland_keyboard_sync_layout(HWND hwnd);
+ BOOL wayland_is_layer_menu_hwnd(HWND hwnd);
+ void wayland_set_layer_menu_hwnd(HWND hwnd);
+ void wayland_clear_layer_menu_hwnd(HWND hwnd);
+diff --git a/dlls/winewayland.drv/window.c b/dlls/winewayland.drv/window.c
+index 1d48e43..8de0f63 100644
+--- a/dlls/winewayland.drv/window.c
++++ b/dlls/winewayland.drv/window.c
+@@ -904,6 +904,32 @@ BOOL wayland_is_menu_popup(HWND hwnd)
+     return get_menu_popup_owner(hwnd, NULL) != NULL;
+ }
+ 
++HWND wayland_get_host_hwnd(HWND hwnd)
++{
++    struct wayland_win_data *data;
++    struct wayland_surface *surface;
++    HWND host;
++    int depth;
++
++    for (depth = 0; depth < 16; depth++)
++    {
++        if (!hwnd || !(data = wayland_win_data_get(hwnd))) break;
++        host = NULL;
++        if ((surface = data->wayland_surface))
++        {
++            if (wayland_surface_is_popup(surface) && !surface->xdg_popup_grabbed)
++                host = surface->owner_hwnd;
++            else if (surface->role == WAYLAND_SURFACE_ROLE_SUBSURFACE && surface->wl_subsurface)
++                host = surface->toplevel_hwnd;
++        }
++        wayland_win_data_release(data);
++        if (!host || host == hwnd) break;
++        hwnd = host;
++    }
++
++    return hwnd;
++}
++
+ static BOOL is_window_managed(HWND hwnd, HWND menu_popup_owner, UINT swp_flags, BOOL fullscreen)
+ {
+     DWORD style, ex_style;
+@@ -1759,6 +1785,8 @@ void WAYLAND_ActivateWindow(HWND hwnd, HWND previous)
+     if (data->wayland_surface) wayland_surface_activate(data->wayland_surface);
+     wayland_win_data_release(data);
+ 
++    wayland_keyboard_sync_layout(hwnd);
++
+     wl_display_flush(process_wayland.wl_display);
+ }
+ 
+-- 
+2.53.0.697.g625c4fb2daa
+

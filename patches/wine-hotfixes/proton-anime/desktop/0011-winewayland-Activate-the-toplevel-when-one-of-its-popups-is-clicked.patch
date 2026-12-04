@@ -1,0 +1,114 @@
+From 2a569a5ba310925f35d65f97bde5497d736a9fd4 Mon Sep 17 00:00:00 2001
+From: MrLGamer <mrlgam3r@gmail.com>
+Date: Fri, 4 Dec 2026 16:55:49 +0100
+Subject: [PATCH] winewayland: Activate the toplevel when one of its popups is
+ clicked.
+
+Compositors leave the keyboard focus where it is when a popup without a grab
+is clicked, so the click never brought the keyboard to the window.
+---
+ dlls/winewayland.drv/wayland_pointer.c |  6 +++++-
+ dlls/winewayland.drv/wayland_surface.c | 10 +++++++++-
+ dlls/winewayland.drv/waylanddrv.h      |  2 ++
+ dlls/winewayland.drv/window.c          | 20 ++++++++++++++++++++
+ 4 files changed, 36 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/winewayland.drv/wayland_pointer.c b/dlls/winewayland.drv/wayland_pointer.c
+index e69180a..19e7c6d 100644
+--- a/dlls/winewayland.drv/wayland_pointer.c
++++ b/dlls/winewayland.drv/wayland_pointer.c
+@@ -297,7 +297,11 @@ static void pointer_handle_button(void *data, struct wl_pointer *wl_pointer,
+     }
+ 
+     if (state == WL_POINTER_BUTTON_STATE_RELEASED) input.mi.dwFlags <<= 1;
+-    else wayland_cancel_layer_menu_if_needed(hwnd);
++    else
++    {
++        wayland_cancel_layer_menu_if_needed(hwnd);
++        wayland_activate_host(hwnd);
++    }
+ 
+     pthread_mutex_lock(&pointer->mutex);
+     pointer->button_serial = state == WL_POINTER_BUTTON_STATE_PRESSED ?
+diff --git a/dlls/winewayland.drv/wayland_surface.c b/dlls/winewayland.drv/wayland_surface.c
+index ec188fc..d12d636 100644
+--- a/dlls/winewayland.drv/wayland_surface.c
++++ b/dlls/winewayland.drv/wayland_surface.c
+@@ -5796,7 +5796,6 @@ static struct xdg_activation_token_v1 *wayland_surface_create_token(
+     uint32_t serial = ReadAcquire(&process_wayland.input_serial);
+ 
+     if (!process_wayland.xdg_activation_v1) return NULL;
+-    if (!wayland_surface_is_toplevel(surface)) return NULL;
+ 
+     if (!(token = xdg_activation_v1_get_activation_token(process_wayland.xdg_activation_v1)))
+     {
+@@ -5863,6 +5862,15 @@ void wayland_surface_activate(struct wayland_surface *surface)
+      * activated will create a new token for us to use in the future. */
+ }
+ 
++void wayland_surface_activate_host(struct wayland_surface *surface, HWND host)
++{
++    struct xdg_activation_token_v1 *token;
++
++    if (!(token = wayland_surface_create_token(surface, TRUE))) return;
++    xdg_activation_token_v1_add_listener(token, &activate_listener, host);
++    xdg_activation_token_v1_commit(token);
++}
++
+ static BOOL use_inhibit(void)
+ {
+     static int enabled = -1;
+diff --git a/dlls/winewayland.drv/waylanddrv.h b/dlls/winewayland.drv/waylanddrv.h
+index 02fae7b..b5b8d5d 100644
+--- a/dlls/winewayland.drv/waylanddrv.h
++++ b/dlls/winewayland.drv/waylanddrv.h
+@@ -653,6 +653,7 @@ void wayland_surface_set_icon_buffer(struct wayland_surface *surface, UINT type,
+ void wayland_surface_set_opacity(struct wayland_surface *surface, BYTE alpha, UINT flags);
+ void wayland_surface_flash_window(struct wayland_surface *surface);
+ void wayland_surface_activate(struct wayland_surface *surface);
++void wayland_surface_activate_host(struct wayland_surface *surface, HWND host);
+ void wayland_surface_refresh_token(struct wayland_surface *surface);
+ void wayland_surface_shortcut_control(struct wayland_surface *surface, BOOL inhibit);
+ void wayland_surface_sync_alpha(struct wayland_surface *surface);
+@@ -660,6 +661,7 @@ BOOL wayland_is_popup_menu_class(HWND hwnd);
+ BOOL wayland_is_menu_popup_candidate(HWND hwnd);
+ BOOL wayland_is_menu_popup(HWND hwnd);
+ HWND wayland_get_host_hwnd(HWND hwnd);
++void wayland_activate_host(HWND hwnd);
+ void wayland_keyboard_sync_layout(HWND hwnd);
+ BOOL wayland_is_layer_menu_hwnd(HWND hwnd);
+ void wayland_set_layer_menu_hwnd(HWND hwnd);
+diff --git a/dlls/winewayland.drv/window.c b/dlls/winewayland.drv/window.c
+index 9304a63..6dec1c1 100644
+--- a/dlls/winewayland.drv/window.c
++++ b/dlls/winewayland.drv/window.c
+@@ -930,6 +930,26 @@ HWND wayland_get_host_hwnd(HWND hwnd)
+     return hwnd;
+ }
+ 
++void wayland_activate_host(HWND hwnd)
++{
++    struct wayland_win_data *data;
++    struct wayland_surface *surface;
++    HWND host, focused;
++
++    if ((host = wayland_get_host_hwnd(hwnd)) == hwnd) return;
++    if (NtUserGetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE) return;
++
++    pthread_mutex_lock(&process_wayland.keyboard.mutex);
++    focused = process_wayland.keyboard.focused_hwnd;
++    pthread_mutex_unlock(&process_wayland.keyboard.mutex);
++    if (focused == host) return;
++
++    if (!(data = wayland_win_data_get(hwnd))) return;
++    if ((surface = data->wayland_surface) && wayland_surface_is_popup(surface))
++        wayland_surface_activate_host(surface, host);
++    wayland_win_data_release(data);
++}
++
+ static BOOL is_window_managed(HWND hwnd, HWND menu_popup_owner, UINT swp_flags, BOOL fullscreen)
+ {
+     DWORD style, ex_style;
+-- 
+2.53.0.697.g625c4fb2daa
+
