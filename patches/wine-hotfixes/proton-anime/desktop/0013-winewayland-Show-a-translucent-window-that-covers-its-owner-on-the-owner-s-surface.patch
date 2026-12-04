@@ -1,0 +1,131 @@
+From 95ca82c0e1ddcb8807f7d255e02fce5c2f723e58 Mon Sep 17 00:00:00 2001
+From: MrLGamer <mrlgam3r@gmail.com>
+Date: Fri, 4 Dec 2026 19:56:40 +0100
+Subject: [PATCH] winewayland: Show a translucent window that covers its owner
+ on the owner's surface.
+
+Such a window became a toplevel of its own, which the compositor placed
+where it wanted and backed with black when it was as large as the output.
+---
+ dlls/winewayland.drv/wayland_surface.c |  3 ++-
+ dlls/winewayland.drv/waylanddrv.h      |  1 +
+ dlls/winewayland.drv/window.c          | 42 ++++++++++++++++++++++++++++++++--
+ 3 files changed, 43 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/winewayland.drv/wayland_surface.c b/dlls/winewayland.drv/wayland_surface.c
+index d12d636..6f45ad3 100644
+--- a/dlls/winewayland.drv/wayland_surface.c
++++ b/dlls/winewayland.drv/wayland_surface.c
+@@ -2422,7 +2422,8 @@ static void wayland_surface_reconfigure_subsurface(struct wayland_surface *surfa
+     if (surface->stack_below_parent)
+         wl_subsurface_place_below(surface->wl_subsurface,
+                                   toplevel_surface->wl_surface);
+-    else if (toplevel_data->client_surface && toplevel_data->client_surface->wl_subsurface)
++    else if (toplevel_data->client_surface && toplevel_data->client_surface->wl_subsurface &&
++             toplevel_data->client_surface->stack_above_parent)
+         wl_subsurface_place_above(surface->wl_subsurface,
+                                   toplevel_data->client_surface->wl_surface);
+     else
+diff --git a/dlls/winewayland.drv/waylanddrv.h b/dlls/winewayland.drv/waylanddrv.h
+index b5b8d5d..a2dfbe0 100644
+--- a/dlls/winewayland.drv/waylanddrv.h
++++ b/dlls/winewayland.drv/waylanddrv.h
+@@ -735,6 +735,7 @@ struct wayland_win_data
+     struct window_rects rects;
+     BOOL is_fullscreen;
+     BOOL managed;
++    BOOL overlay;
+     BOOL layered_attribs_set;
+     int ime_ref;
+     BOOL ime_enabled;
+diff --git a/dlls/winewayland.drv/window.c b/dlls/winewayland.drv/window.c
+index 6dec1c1..00fc7dc 100644
+--- a/dlls/winewayland.drv/window.c
++++ b/dlls/winewayland.drv/window.c
+@@ -379,6 +379,31 @@ static HWND get_fullscreen_backing_parent(HWND hwnd, HWND insert_after, BOOL ful
+     return parent;
+ }
+ 
++static HWND get_overlay_host(HWND hwnd, const struct window_rects *rects)
++{
++    DWORD style = NtUserGetWindowLongW(hwnd, GWL_STYLE), flags;
++    HWND owner = NtUserGetWindowRelative(hwnd, GW_OWNER), host = NULL;
++    struct wayland_win_data *data;
++    struct wayland_surface *surface;
++
++    if (!owner || owner == hwnd || owner == NtUserGetDesktopWindow()) return NULL;
++    if (!(style & WS_POPUP) || (style & WS_CAPTION) == WS_CAPTION || (style & WS_THICKFRAME)) return NULL;
++    if ((DWORD)(ULONG_PTR)NtUserQueryWindow(owner, WindowProcess) != GetCurrentProcessId()) return NULL;
++    if (!(data = wayland_win_data_get(owner))) return NULL;
++
++    if ((surface = data->wayland_surface) && surface->role != WAYLAND_SURFACE_ROLE_NONE)
++    {
++        if (data->overlay) host = owner;
++        else if ((NtUserGetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) &&
++                 NtUserGetLayeredWindowAttributes(hwnd, NULL, NULL, &flags) && (flags & LWA_ALPHA) &&
++                 EqualRect(&rects->window, &data->rects.client))
++            host = owner;
++    }
++
++    wayland_win_data_release(data);
++    return host;
++}
++
+ static BOOL wayland_win_data_create_wayland_surface(struct wayland_win_data *data,
+                                                     struct wayland_surface *toplevel_surface,
+                                                     struct wayland_surface *owner_surface,
+@@ -452,7 +477,12 @@ static BOOL wayland_win_data_create_wayland_surface(struct wayland_win_data *dat
+         wayland_surface_destroy(surface);
+     }
+ 
+-    if (!(surface = data->wayland_surface) && !(surface = wayland_surface_create(data->hwnd))) return FALSE;
++    if (!(surface = data->wayland_surface))
++    {
++        if (!(surface = wayland_surface_create(data->hwnd))) return FALSE;
++        if (role == WAYLAND_SURFACE_ROLE_SUBSURFACE && data->window_contents)
++            NtUserPostMessage(data->hwnd, WM_WAYLAND_EXPOSE, 0, 0);
++    }
+     /* Client attachment resolves the parent through window data. Publish a
+      * newly created carrier before refreshing every registered presenter. */
+     data->wayland_surface = surface;
+@@ -1067,7 +1097,7 @@ void WAYLAND_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+                               const struct window_rects *new_rects, struct window_surface *surface)
+ {
+     HWND toplevel = NtUserGetAncestor(hwnd, GA_ROOT), owner = NULL, menu_popup_owner = NULL;
+-    HWND backing_parent, ancestor;
++    HWND backing_parent, overlay_host, ancestor;
+     struct wayland_surface *toplevel_surface = NULL, *owner_surface = NULL;
+     struct wayland_win_data *data, *toplevel_data, *owner_data;
+     BOOL managed, fullscreen = swp_flags & WINE_SWP_FULLSCREEN;
+@@ -1085,6 +1115,7 @@ void WAYLAND_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+     }
+ 
+     backing_parent = get_fullscreen_backing_parent(hwnd, insert_after, fullscreen);
++    overlay_host = backing_parent || !surface ? NULL : get_overlay_host(hwnd, new_rects);
+ 
+     /* Get the managed state with win_data unlocked, as is_window_managed
+      * may need to query win_data information about other HWNDs and thus
+@@ -1099,6 +1130,12 @@ void WAYLAND_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+         toplevel = backing_parent;
+         owner = NULL;
+     }
++    else if (overlay_host)
++    {
++        managed = FALSE;
++        toplevel = overlay_host;
++        owner = NULL;
++    }
+     else if ((tray_menu || notification) && surface && process_wayland.zwlr_layer_shell_v1)
+     {
+         managed = FALSE;
+@@ -1149,6 +1186,7 @@ void WAYLAND_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+     data->rects = *new_rects;
+     data->is_fullscreen = fullscreen;
+     data->managed = managed;
++    data->overlay = overlay_host && toplevel_surface;
+ 
+     if (!surface)
+     {
+-- 
+2.53.0.697.g625c4fb2daa
+

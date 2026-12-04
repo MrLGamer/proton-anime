@@ -1,0 +1,89 @@
+From 29ae1e743763df24c1160a50b9fe3dbdf44c4d7e Mon Sep 17 00:00:00 2001
+From: MrLGamer <mrlgam3r@gmail.com>
+Date: Fri, 4 Dec 2026 22:25:50 +0100
+Subject: [PATCH] winewayland: Apply the alpha of a layered window to its
+ buffer.
+
+A window with LWA_ALPHA was drawn opaque.
+---
+ dlls/winewayland.drv/window_surface.c | 43 ++++++++++++++++++++++++++++++++++-
+ 1 file changed, 42 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/winewayland.drv/window_surface.c b/dlls/winewayland.drv/window_surface.c
+index 93af79a..76bd90a 100644
+--- a/dlls/winewayland.drv/window_surface.c
++++ b/dlls/winewayland.drv/window_surface.c
+@@ -1157,6 +1157,43 @@ static void wayland_shm_buffer_copy_shape(struct wayland_shm_buffer *buffer, con
+     }
+ }
+ 
++static void wayland_shm_buffer_apply_alpha(struct wayland_shm_buffer *buffer, HRGN region, UINT32 alpha)
++{
++    RGNDATA *rgndata = get_region_data(region);
++    RECT buffer_rect = {0, 0, buffer->width, buffer->height};
++    RECT *rgn_rect, *rgn_rect_end;
++
++    if (!rgndata) return;
++
++    rgn_rect = (RECT *)rgndata->Buffer;
++    rgn_rect_end = rgn_rect + rgndata->rdh.nCount;
++
++    for (; rgn_rect < rgn_rect_end; rgn_rect++)
++    {
++        RECT rect;
++        int x, y;
++
++        if (!intersect_rect(&rect, rgn_rect, &buffer_rect)) continue;
++
++        for (y = rect.top; y < rect.bottom; y++)
++        {
++            UINT32 *pixel = (UINT32 *)buffer->map_data + (size_t)y * buffer->width + rect.left;
++
++            for (x = rect.left; x < rect.right; x++, pixel++)
++            {
++                UINT32 rb = (*pixel & 0x00ff00ff) * alpha + 0x00800080;
++                UINT32 g = ((*pixel >> 8) & 0xff) * alpha + 0x80;
++
++                rb = ((rb + ((rb >> 8) & 0x00ff00ff)) >> 8) & 0x00ff00ff;
++                g = ((g + (g >> 8)) >> 8) & 0xff;
++                *pixel = (alpha << 24) | rb | (g << 8);
++            }
++        }
++    }
++
++    free(rgndata);
++}
++
+ /***********************************************************************
+  *           wayland_window_surface_flush
+  */
+@@ -1177,6 +1214,7 @@ static BOOL wayland_window_surface_flush(struct window_surface *window_surface,
+     HRGN copy_from_window_region = NULL;
+     HRGN self_paint_clip = NULL, clip_region = window_surface->clip_region;
+     uint32_t buffer_format;
++    BYTE alpha = 0xff;
+ 
+     if (!window_surface->app_painted_full && !window_surface->app_painted_region)
+     {
+@@ -1215,7 +1253,9 @@ static BOOL wayland_window_surface_flush(struct window_surface *window_surface,
+         clip_region = self_paint_clip;
+     }
+ 
+-    buffer_format = (shape_bits || wws->occlusion_clipped || wws->layered) ?
++    if (window_surface->alpha_bits != -1) alpha = window_surface->alpha_bits >> 24;
++
++    buffer_format = (shape_bits || wws->occlusion_clipped || wws->layered || alpha != 0xff) ?
+                     WL_SHM_FORMAT_ARGB8888 : WL_SHM_FORMAT_XRGB8888;
+     if (wws->wayland_buffer_queue->format != buffer_format)
+     {
+@@ -1272,6 +1312,7 @@ static BOOL wayland_window_surface_flush(struct window_surface *window_surface,
+ 
+     wayland_shm_buffer_copy_data(shm_buffer, color_bits, &surface_rect, copy_from_window_region,
+                                  (shape_bits || wws->occlusion_clipped) && !wws->layered);
++    if (alpha != 0xff) wayland_shm_buffer_apply_alpha(shm_buffer, copy_from_window_region, alpha);
+     if (shape_bits) wayland_shm_buffer_copy_shape(shm_buffer, rect, shape_info, shape_bits);
+ 
+     gdi_over_region = window_surface->gdi_over_producer_region;
+-- 
+2.53.0.697.g625c4fb2daa
+

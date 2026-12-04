@@ -70,3 +70,6 @@ desktop/0008-win32u-Draw-the-caption-and-frame-of-decorated-windows-in-a-dark-st
 desktop/0009-winewayland-Send-keyboard-input-to-the-foreground-window-when-it-is-shown-inside-the-focused-one.patch
 desktop/0010-winewayland-Keep-a-popup-in-the-foreground-when-its-toplevel-gets-the-keyboard-focus.patch
 desktop/0011-winewayland-Activate-the-toplevel-when-one-of-its-popups-is-clicked.patch
+desktop/0012-winewayland-Apply-the-alpha-of-a-layered-window-to-its-buffer.patch
+desktop/0013-winewayland-Show-a-translucent-window-that-covers-its-owner-on-the-owner-s-surface.patch
+desktop/0014-winewayland-Use-the-toplevel-that-shows-the-owner-as-the-parent-of-a-toplevel.patch
