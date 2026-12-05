@@ -13,6 +13,7 @@ cutscene playback, startup timeouts) are applied automatically and are not liste
 | <tt>PROTON_GI_FPS</tt> | Unlock the GI frame rate cap, e.g. `PROTON_GI_FPS=120`. Works for `GenshinImpact.exe` and `YuanShen.exe`. |
 | <tt>PROTON_KEEP_LAUNCHER</tt> | The WuWa/PGR launcher and HoYoPlay are closed 10 seconds after the game starts, which frees about 2-2.5 GB of RAM. Set to `1` to keep them open, for example to let a download finish. |
 | <tt>PROTON_WUWA_ENGINE_VARS</tt> | Comma-separated console variables written to WuWa's `UserEngine.ini` (LOD tweaks some WWMI mods ask for). The file is rewritten with exactly these variables. When unset it is left untouched. |
+| <tt>PROTON_AP_ENGLISH</tt> | Set to `1` to play the Japanese Azur Promilia client with English text. Before each launch the latest [AzurPromiliaEnglish](https://github.com/torikushiii/AzurPromiliaEnglish) fan translation is downloaded and patched into the game's text files. Removing the variable restores the Japanese text on the next launch. Needs one prior game launch, and after a game update the text stays Japanese until the translation catches up. This changes game files, so use it at your own risk. |
 
 Example for the WuWa engine variables:
 
