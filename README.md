@@ -56,6 +56,7 @@ Legend: ✅ working &nbsp;|&nbsp; ⚠️ working with issues &nbsp;|&nbsp; 🧪 
 | Infinity Nikki             | Steam / launcher            | ✅ | — |
 | Tower of Fantasy           | Steam / launcher            | ✅ | — |
 | Goddess of Victory: NIKKE  | launcher                    | ✅ | — |
+| Azur Promilia (JP)         | launcher                    | ✅ | — |
 
 ### ARM64
 
@@ -71,11 +72,12 @@ only tested through Steam on an Ayn Odin 3.
 | Honkai Impact 3rd          | Steam                       | ✅ | — |
 | Arknights: Endfield        | Steam                       | ✅ | — |
 | Punishing: Gray Raven      | Steam                       | ✅ | — |
-| Duet Night Abyss           | Steam                       | ❌ | ACE ARM64 support disabled by the game |
+| Duet Night Abyss           | Steam                       | ❌ | ARM64 unsupported for now - will be enabled once the game is confirmed working on Windows on Arm |
 | Neverness to Everness      | Steam                       | ✅ | — |
 | Infinity Nikki             | Steam                       | ✅ | — |
 | Tower of Fantasy           | Steam                       | ✅ | — |
-| Goddess of Victory: NIKKE  | Steam (non-Steam game)      | ❌ | ACE ARM64 support disabled by the game |
+| Goddess of Victory: NIKKE  | Steam (non-Steam game)      | ❌ | ARM64 unsupported for now - will be enabled once the game is confirmed working on Windows on Arm |
+| Azur Promilia (JP)         | launcher                    | 🧪 | — |
 
 > [!Note]
 > None of these games officially support Linux, so a residual risk always remains. Whether
