@@ -76,3 +76,4 @@ desktop/0014-winewayland-Use-the-toplevel-that-shows-the-owner-as-the-parent-of-
 desktop/0015-HACK-winewayland-Show-the-layered-popup-of-the-Kuro-web-client-on-the-surface-of-the-window-it-covers.patch
 desktop/0016-winewayland-Send-the-pointer-input-over-such-a-popup-to-its-window.patch
 desktop/0017-winewayland-Give-the-thread-of-such-a-popup-the-keyboard-layout-of-the-session.patch
+server/0001-server-Wake-the-caller-of-a-system-APC-when-the-thread-running-it-terminates.patch
