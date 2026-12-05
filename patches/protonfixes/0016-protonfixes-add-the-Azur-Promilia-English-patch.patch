@@ -1,0 +1,167 @@
+From 18bc304cfc3dfc8cb5d90791d011e78a3fee769e Mon Sep 17 00:00:00 2001
+From: MrLGamer <mrlgam3r@gmail.com>
+Date: Sat, 5 Dec 2026 18:46:54 +0100
+Subject: [PATCH] protonfixes: add the Azur Promilia English patch
+
+`PROTON_AP_ENGLISH=1` downloads the English text of torikushiii's
+AzurPromiliaEnglish and patches it into the Japanese client before each
+launch, and unsetting it restores the Japanese text.
+---
+ Makefile                          |   1 +
+ apenglish/__init__.py             | 114 ++++++++++++++++++++++++++++++++++++++
+ gamefixes-umu/umu-azurpromilia.py |  12 ++++
+ 3 files changed, 127 insertions(+)
+
+diff --git a/Makefile b/Makefile
+index 344014bc..98038cbd 100644
+--- a/Makefile
++++ b/Makefile
+@@ -51,6 +51,7 @@ protonfixes-install: protonfixes
+ 	cp      -r gamefixes-*  $(TARGET_DIR)
+ 	cp      -r verbs        $(TARGET_DIR)
+ 	cp      -r vdf          $(TARGET_DIR)
++	cp      -r apenglish    $(TARGET_DIR)
+ 	cp         *.py         $(TARGET_DIR)
+ 	mkdir   -p              $(TARGET_DIR)$(BASEDIR)/bin
+ 	cp         umu-database.csv   $(TARGET_DIR)
+diff --git a/apenglish/__init__.py b/apenglish/__init__.py
+new file mode 100644
+index 00000000..0a750a6f
+--- /dev/null
++++ b/apenglish/__init__.py
+@@ -0,0 +1,114 @@
++from pathlib import Path
++
++from ..logger import log
++from . import engine, updates
++
++__data_dir = 'drive_c/users/steamuser/AppData/Local/AP-English-Patcher'
++__marker = 'proton'
++__standard_dirs = (
++    'YostarGames/AZUPRO_JP',
++    'Games/YostarGames/AZUPRO_JP',
++    'Program Files/YostarGames/AZUPRO_JP',
++    'Program Files (x86)/YostarGames/AZUPRO_JP',
++)
++
++
++def __find_game(exe: Path, prefix: Path) -> Path | None:
++    candidates = [exe.parent]
++    try:
++        candidates += sorted(path for path in exe.parent.parent.iterdir() if path.is_dir())
++    except OSError:
++        pass
++    for drive in sorted(prefix.joinpath('dosdevices').glob('?:')):
++        candidates += [drive.joinpath(rel) for rel in __standard_dirs]
++    return next((path for path in candidates if path.joinpath(engine.EXE_NAME).is_file()), None)
++
++
++def __game_running() -> bool:
++    name = engine.EXE_NAME.lower()
++    for cmdline in Path('/proc').glob('[0-9]*/cmdline'):
++        try:
++            argv0 = cmdline.read_bytes().split(b'\0', 1)[0].decode('utf-8', 'replace')
++        except OSError:
++            continue
++        if argv0.replace('\\', '/').rsplit('/', 1)[-1].lower() == name:
++            return True
++    return False
++
++
++def __load(data: Path) -> engine.PatchData | None:
++    try:
++        return engine.load_patch_data(data)
++    except Exception:
++        return None
++
++
++def __update(game: Path, patch: engine.PatchData | None, data: Path) -> engine.PatchData | None:
++    current = patch.version if patch else '0'
++    release = updates.newer_release(current)
++    if not release or not release.has_data:
++        return patch
++    log.info(f'Downloading English patch {release.version}')
++    try:
++        new, tmp = updates.download_patch_data(release, current, data)
++    except updates.UpdateError as e:
++        log.warn(f'PROTON_AP_ENGLISH: {e}')
++        return patch
++    if patch:
++        before = engine.inspect(game, patch).kind
++        if before != 'wrong_build' and engine.inspect(game, new).kind == 'wrong_build':
++            tmp.unlink(missing_ok=True)
++            return patch
++        if before in ('patched', 'mixed'):
++            try:
++                engine.restore(game, patch)
++            except engine.PatchError:
++                tmp.unlink(missing_ok=True)
++                raise
++    updates.keep_download(tmp, data)
++    return new
++
++
++def __awaiting_download(game: Path, patch: engine.PatchData) -> bool:
++    files = patch.files.values()
++    if any(engine.current_build(game, info.package) != patch.build for info in files):
++        return False
++    return not all(engine._paths(game, info).is_file() for info in files)
++
++
++def setup(exe: Path, prefix: Path, enabled: bool) -> None:
++    folder = prefix.joinpath(__data_dir)
++    data = folder.joinpath(updates.DATA_ASSET)
++    marker = folder.joinpath(__marker)
++    if not enabled and not marker.is_file():
++        return
++    game = __find_game(exe, prefix)
++    if not game or not engine.is_game_dir(game):
++        if enabled and game:
++            log.warn('PROTON_AP_ENGLISH: the game has not downloaded its resources yet, start it once first')
++        elif enabled:
++            log.warn('PROTON_AP_ENGLISH: no Azur Promilia install found')
++        return
++    if __game_running():
++        log.warn('PROTON_AP_ENGLISH: Azur Promilia is running, leaving its text alone')
++        return
++    engine.BACKUP_DIR = folder.joinpath('backup')
++    engine.game_is_running = __game_running
++    patch = __load(data)
++    try:
++        if enabled:
++            patch = __update(game, patch, data)
++            if not patch:
++                log.warn('PROTON_AP_ENGLISH: no English patch data available')
++                return
++            if __awaiting_download(game, patch):
++                log.warn('PROTON_AP_ENGLISH: the game has not downloaded its text yet, finish its in-game download and start it again')
++                return
++            log.info(engine.install(game, patch))
++            marker.touch()
++            return
++        if patch and engine.inspect(game, patch).kind in ('patched', 'mixed'):
++            log.info(engine.restore(game, patch))
++        marker.unlink(missing_ok=True)
++    except engine.PatchError as e:
++        log.warn(f'PROTON_AP_ENGLISH: {e}')
+diff --git a/gamefixes-umu/umu-azurpromilia.py b/gamefixes-umu/umu-azurpromilia.py
+new file mode 100644
+index 00000000..1b1d9573
+--- /dev/null
++++ b/gamefixes-umu/umu-azurpromilia.py
+@@ -0,0 +1,12 @@
++"""Azur Promilia"""
++
++import os
++import sys
++from pathlib import Path
++
++from protonfixes import apenglish, util
++
++
++def main() -> None:
++    enabled = os.environ.get('PROTON_AP_ENGLISH', '') not in {'', '0'}
++    apenglish.setup(Path(sys.argv[2]), util.protonprefix(), enabled)
+-- 
+2.53.0.697.g625c4fb2daa
+

@@ -1,0 +1,2013 @@
+From 254d696777df5e19ac68ad8c8c0c291021605b93 Mon Sep 17 00:00:00 2001
+From: torikushiii <21153445+torikushiii@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 09:10:36 +0000
+Subject: [PATCH] protonfixes: add the AP English Patcher engine
+
+[Proton-Anime: patcher/engine.py, bundles.py and updates.py from
+ https://github.com/torikushiii/AzurPromiliaEnglish at 9680e3de (MIT),
+ with their imports made relative.]
+---
+ apenglish/LICENSE    |   21 +
+ apenglish/bundles.py | 1069 ++++++++++++++++++++++++++++++++++++++++++++++++++
+ apenglish/engine.py  |  676 +++++++++++++++++++++++++++++++
+ apenglish/updates.py |  205 ++++++++++
+ 4 files changed, 1971 insertions(+)
+
+diff --git a/apenglish/LICENSE b/apenglish/LICENSE
+new file mode 100644
+index 00000000..f7b55d11
+--- /dev/null
++++ b/apenglish/LICENSE
+@@ -0,0 +1,21 @@
++MIT License
++
++Copyright (c) 2026 AP-English contributors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
+diff --git a/apenglish/bundles.py b/apenglish/bundles.py
+new file mode 100644
+index 00000000..39fb4c1e
+--- /dev/null
++++ b/apenglish/bundles.py
+@@ -0,0 +1,1069 @@
++"""Text tables inside the game's UnityCN-encrypted asset bundles.
++
++Two tables live outside the main text archives:
++- "csv": the startup and loading-screen text (updatableBuiltInLangString), a CSV.
++- "labels": fixed interface labels (ast_staticTextKeyConfig), key/value pairs.
++
++The decoded bundle is edited without changing its length, and only the LZ4 blocks
++that changed are rewritten, each to exactly its original compressed size, so the rest
++of the file stays byte-identical. A block's LZ4 stream is kept as it is wherever the
++text did not change, which keeps the rewrite deterministic.
++"""
++
++from __future__ import annotations
++
++import bisect
++import struct
++from dataclasses import dataclass, field
++
++TAG = b"updatableBuiltInLangString"
++LABELS = b"ast_staticTextKeyConfig"
++BOM = b"\xef\xbb\xbf"
++MIN_MATCH = 4
++MAX_OFFSET = 0xFFFF
++
++
++class BundleError(Exception):
++    pass
++
++
++@dataclass
++class TextBundle:
++    role: str
++    kind: str
++    path: str
++    offset: int
++    size: int
++    key: str
++    blocks: list[int]
++    stock_sha256: str
++    patched_sha256: str
++    backup_start: int
++    backup_end: int
++    backup_sha256: str
++    strings: dict[str, str] = field(default_factory=dict)
++
++    def as_json(self) -> dict:
++        return dict(self.__dict__)
++
++
++class Cipher:
++    """The per-bundle nibble cipher applied to LZ4 sequence headers."""
++
++    def __init__(self, key: bytes):
++        if len(key) != 16:
++            raise BundleError("Bad text bundle key.")
++        index = []
++        for b in key[:8]:
++            index += [b >> 4, b & 15]
++        if sorted(index) != list(range(16)):
++            raise BundleError("Bad text bundle key.")
++        inv = [0] * 16
++        for i, v in enumerate(index):
++            inv[v] = i
++        s = [0] * 16
++        for i in range(4):
++            b0, b1 = key[8 + 2 * i], key[9 + 2 * i]
++            s[i], s[4 + i], s[8 + i], s[12 + i] = b0 >> 4, b0 & 15, b1 >> 4, b1 & 15
++        r9 = [
++            (
++                s[12 + ((i >> 6) & 3)]
++                + s[8 + ((i >> 4) & 3)]
++                + s[4 + ((i >> 2) & 3)]
++                + s[i & 3]
++            )
++            & 0xFF
++            for i in range(256)
++        ]
++        self._dec = [
++            bytes(
++                (((index[v >> 4] - r) & 15) << 4) | ((index[v & 15] - r) & 15)
++                for v in range(256)
++            )
++            for r in r9
++        ]
++        self._enc = [
++            bytes(
++                (inv[((v >> 4) + r) & 15] << 4) | inv[((v & 15) + r) & 15]
++                for v in range(256)
++            )
++            for r in r9
++        ]
++
++    def _walk(self, buf: bytearray, block: int, tables) -> None:
++        def step(p, idx):
++            before = buf[p]
++            buf[p] = tables[idx & 0xFF][before]
++            plain = buf[p] if tables is self._dec else before
++            return plain
++
++        p, n, seq = 0, len(buf), block
++        while p < n:
++            idx = seq
++            seq += 1
++            token = step(p, idx)
++            p, idx = p + 1, idx + 1
++            lit = token >> 4
++            if lit == 15:
++                while True:
++                    extra = step(p, idx)
++                    p, idx = p + 1, idx + 1
++                    lit += extra
++                    if extra != 255:
++                        break
++            p += lit
++            if p >= n:
++                break
++            step(p, idx)
++            step(p + 1, idx + 1)
++            p, idx = p + 2, idx + 2
++            if token & 15 == 15:
++                while True:
++                    extra = step(p, idx)
++                    p, idx = p + 1, idx + 1
++                    if extra != 255:
++                        break
++
++    def decrypt(self, data: bytes, block: int) -> bytes:
++        buf = bytearray(data)
++        self._walk(buf, block, self._dec)
++        return bytes(buf)
++
++    def encrypt(self, data: bytes, block: int) -> bytes:
++        buf = bytearray(data)
++        self._walk(buf, block, self._enc)
++        return bytes(buf)
++
++
++def lz4_parse(src: bytes, size: int) -> tuple[list[tuple[int, int, int, int]], bytes]:
++    out = bytearray()
++    seqs = []
++    sp, n = 0, len(src)
++    try:
++        while sp < n:
++            token = src[sp]
++            sp += 1
++            lit = token >> 4
++            if lit == 15:
++                while True:
++                    b = src[sp]
++                    sp += 1
++                    lit += b
++                    if b != 255:
++                        break
++            start = len(out)
++            out += src[sp : sp + lit]
++            sp += lit
++            if sp >= n:
++                seqs.append((start, lit, 0, 0))
++                break
++            off = src[sp] | (src[sp + 1] << 8)
++            sp += 2
++            ml = (token & 15) + MIN_MATCH
++            if token & 15 == 15:
++                while True:
++                    b = src[sp]
++                    sp += 1
++                    ml += b
++                    if b != 255:
++                        break
++            if not 0 < off <= len(out):
++                raise BundleError("Bad LZ4 data.")
++            if off >= ml:
++                out += out[-off : len(out) - off + ml]
++            else:
++                for _ in range(ml):
++                    out.append(out[-off])
++            seqs.append((start, lit, off, ml))
++    except IndexError as e:
++        raise BundleError("Bad LZ4 data.") from e
++    if len(out) != size:
++        raise BundleError("Bad LZ4 data.")
++    return seqs, bytes(out)
++
++
++def _length_bytes(n: int) -> int:
++    return 0 if n < 15 else 1 + (n - 15) // 255
++
++
++def seq_size(lit: int, ml: int) -> int:
++    size = 1 + _length_bytes(lit) + lit
++    if ml:
++        size += 2 + _length_bytes(ml - MIN_MATCH)
++    return size
++
++
++def _put_length(out: bytearray, n: int) -> None:
++    n -= 15
++    while n >= 255:
++        out.append(255)
++        n -= 255
++    out.append(n)
++
++
++def lz4_encode(seqs, plain: bytes) -> bytes:
++    out = bytearray()
++    for start, lit, off, ml in seqs:
++        m = ml - MIN_MATCH if ml else 0
++        out.append((min(lit, 15) << 4) | min(m, 15))
++        if lit >= 15:
++            _put_length(out, lit)
++        out += plain[start : start + lit]
++        if ml:
++            out += struct.pack("<H", off)
++            if m >= 15:
++                _put_length(out, m)
++    return bytes(out)
++
++
++def _match_length(plain: bytes, ref: int, p: int, limit: int) -> int:
++    """How many bytes at `p` repeat those at `ref`, up to `limit`."""
++    ml = 0
++    while (
++        ml + 32 <= limit
++        and plain[ref + ml : ref + ml + 32] == plain[p + ml : p + ml + 32]
++    ):
++        ml += 32
++    while ml < limit and plain[ref + ml] == plain[p + ml]:
++        ml += 1
++    return ml
++
++
++def lz4_compress(plain: bytes, start: int = 0, end: int | None = None, depth: int = 64):
++    """LZ4 sequences for plain[start:end], matching against all earlier bytes.
++
++    A hash-chain search with one step of lazy matching. Returns (sequences, tail): the
++    sequences each end in a match, and the trailing literals run from `tail` to `end`.
++    """
++    n = len(plain)
++    end = n if end is None else end
++    last = end == n
++    match_limit = end - 5 if last else end
++    start_limit = end - 12 if last else end - MIN_MATCH
++    chains: dict[bytes, list[int]] = {}
++    for p in range(max(0, start - MAX_OFFSET), start):
++        chains.setdefault(plain[p : p + 4], []).append(p)
++
++    def best(p):
++        found_len = found_off = 0
++        candidates = chains.get(plain[p : p + 4])
++        if candidates:
++            limit = match_limit - p
++            for ref in reversed(candidates[-depth:]):
++                if p - ref > MAX_OFFSET:
++                    break
++                ml = _match_length(plain, ref, p, limit)
++                if ml > found_len:
++                    found_len, found_off = ml, p - ref
++                    if ml >= limit:
++                        break
++        return found_len, found_off
++
++    seqs = []
++    anchor = p = start
++    found = best(p) if p < start_limit else (0, 0)
++    while p < start_limit:
++        ml, off = found
++        chains.setdefault(plain[p : p + 4], []).append(p)
++        if ml >= MIN_MATCH:
++            nxt = best(p + 1) if p + 1 < start_limit else (0, 0)
++            if nxt[0] > ml + 1:
++                p += 1
++                found = nxt
++                continue
++            seqs.append((anchor, p - anchor, off, ml))
++            for q in range(p + 1, min(p + ml, start_limit)):
++                chains.setdefault(plain[q : q + 4], []).append(q)
++            p += ml
++            anchor = p
++        else:
++            p += 1
++        found = best(p) if p < start_limit else (0, 0)
++    return seqs, anchor
++
++
++def lz4_optimal(
++    plain: bytes,
++    start: int = 0,
++    end: int | None = None,
++    depth: int = 24,
++    extra: dict[int, list[tuple[int, int]]] | None = None,
++):
++    """Like lz4_compress, but chooses the cheapest parse instead of the greedy one.
++
++    For every position it finds the matches a hash chain offers (plus any `extra`
++    (length, offset) matches given by position), then picks the sequence of literals
++    and matches with the fewest encoded bytes: dynamic programming over positions,
++    tracking the length of the current literal run.
++    """
++    n = len(plain)
++    end = n if end is None else end
++    last = end == n
++    match_limit = end - 5 if last else end
++    start_limit = end - 12 if last else end - MIN_MATCH
++    size = end - start
++    if size <= 0:
++        return [], start
++    chains: dict[bytes, list[int]] = {}
++    for p in range(max(0, start - MAX_OFFSET), start):
++        chains.setdefault(plain[p : p + 4], []).append(p)
++    found: list[list[tuple[int, int]] | None] = [None] * size
++    skip_to = start
++    for p in range(start, start_limit):
++        key = plain[p : p + 4]
++        candidates = chains.get(key)
++        if p < skip_to:
++            if candidates:
++                candidates.append(p)
++            else:
++                chains[key] = [p]
++            continue
++        if candidates:
++            limit = match_limit - p
++            best = MIN_MATCH - 1
++            here = []
++            for ref in reversed(candidates[-depth:]):
++                if p - ref > MAX_OFFSET:
++                    break
++                ml = _match_length(plain, ref, p, limit)
++                if ml > best:
++                    best = ml
++                    here.append((ml, p - ref))
++                    if ml >= limit:
++                        break
++            if here:
++                found[p - start] = here
++                if best >= 256:
++                    skip_to = p + best
++            candidates.append(p)
++        else:
++            chains[key] = [p]
++    for p, matches in (extra or {}).items():
++        if start <= p < start_limit:
++            merged = sorted(set((found[p - start] or []) + matches))
++            here, best = [], MIN_MATCH - 1
++            for length, off in merged:
++                ml = min(length, match_limit - p)
++                if ml > best:
++                    here.append((ml, off))
++                    best = ml
++            found[p - start] = here or None
++    inf = 1 << 60
++    cost = [inf] * (size + 1)
++    lits = [0] * (size + 1)
++    via = [None] * (size + 1)
++    cost[0] = 0
++    for i in range(size):
++        c = cost[i]
++        if c >= inf:
++            continue
++        run = lits[i] + 1
++        lc = c + 1 + (1 if run == 15 or (run > 15 and (run - 15) % 255 == 0) else 0)
++        if lc < cost[i + 1]:
++            cost[i + 1], lits[i + 1], via[i + 1] = lc, run, None
++        here = found[i]
++        if not here:
++            continue
++        base = c + 3 + (1 if lits[i] >= 15 else 0)
++        lo = MIN_MATCH
++        for ml, off in here:
++            top = ml if ml <= 64 else 64
++            for length in range(lo, top + 1):
++                j = i + length
++                mc = base + _length_bytes(length - MIN_MATCH)
++                if mc < cost[j]:
++                    cost[j], lits[j], via[j] = mc, 0, (length, off)
++            if ml > 64:
++                j = i + ml
++                mc = base + _length_bytes(ml - MIN_MATCH)
++                if mc < cost[j]:
++                    cost[j], lits[j], via[j] = mc, 0, (ml, off)
++            lo = top + 1
++    i = size
++    while via[i] is None and i > 0 and lits[i] > 0:
++        i -= lits[i]
++    tail = start + i
++    seqs = []
++    while i > 0:
++        length, off = via[i]
++        m = i - length
++        lit_start = m - lits[m]
++        seqs.append((start + lit_start, lits[m], off, length))
++        i = lit_start
++    seqs.reverse()
++    return seqs, tail
++
++
++def _valid_match(plain: bytes, start: int, lit: int, off: int, ml: int) -> bool:
++    m = start + lit
++    return off <= m and plain[m - off : m - off + ml] == plain[m : m + ml]
++
++
++OPTIMAL_DEPTH = 4096
++
++
++def rewrite(
++    kept, plain: bytes, target: int | None, depth: int = OPTIMAL_DEPTH
++) -> bytes:
++    """Encode `plain` to exactly `target` bytes (or as few as it takes, for None).
++
++    `kept` are old sequences, moved to their place in `plain`, sorted and already
++    checked to still decode correctly there. Two encodings are tried: the kept
++    sequences with the gaps between them compressed afresh, and one optimal parse of
++    the whole block that may use the kept matches. The smaller one wins.
++    """
++    patched = _reuse_plan(kept, plain)
++    if target is not None and sum(seq_size(q[1], q[3]) for q in patched) <= target:
++        return _pack(patched, plain, target)
++    extra: dict[int, list[tuple[int, int]]] = {}
++    for start, lit, off, ml in kept:
++        extra.setdefault(start + lit, []).append((ml, off))
++    seqs, tail = lz4_optimal(plain, 0, len(plain), depth, extra)
++    optimal = [*seqs, (tail, len(plain) - tail, 0, 0)]
++    out = min(patched, optimal, key=lambda s: sum(seq_size(q[1], q[3]) for q in s))
++    return _pack(out, plain, target)
++
++
++def _reuse_plan(kept, plain: bytes) -> list:
++    n = len(plain)
++    out = []
++    pending = None
++    pos = 0
++
++    def fill(region_start, region_end):
++        nonlocal pending
++        seqs, tail = lz4_compress(plain, region_start, region_end)
++        out.extend(seqs)
++        pending = (tail, region_end - tail)
++
++    for kept_start, kept_lit, off, ml in kept:
++        if kept_start < pos:
++            continue
++        if kept_start > pos:
++            fill(pending[0] if pending else pos, kept_start)
++        start, lit = kept_start, kept_lit
++        if pending:
++            lit += start - pending[0]
++            start = pending[0]
++            pending = None
++        out.append((start, lit, off, ml))
++        pos = start + lit + ml
++    if pos < n:
++        fill(pending[0] if pending else pos, n)
++    if pending:
++        out.append((pending[0], pending[1], 0, 0))
++    return out
++
++
++def _pack(out: list, plain: bytes, target: int | None) -> bytes:
++    size = sum(seq_size(lit, ml) for _, lit, _, ml in out)
++    if target is None:
++        return lz4_encode(out, plain)
++    if size > target:
++        raise BundleError(
++            f"The English text does not fit in its block ({size} > {target} bytes)."
++        )
++    out = list(out)
++    order = sorted(
++        (k for k in range(len(out)) if out[k][3] > MIN_MATCH), key=lambda k: -out[k][3]
++    )
++    for k in order:
++        need = target - size
++        if not need:
++            break
++        start, lit, off, ml = out[k]
++        base = seq_size(lit, ml)
++        best = 0
++        for take in range(min(need + 2, ml - MIN_MATCH), 0, -1):
++            grow = seq_size(lit + take, ml - take) - base
++            if grow <= need:
++                best = take
++                break
++        if best:
++            size += seq_size(lit + best, ml - best) - base
++            out[k] = (start, lit + best, off, ml - best)
++    if size != target:
++        raise BundleError("The English text could not be packed to its block size.")
++    data = lz4_encode(out, plain)
++    assert len(data) == target
++    return data
++
++
++@dataclass
++class Block:
++    usize: int
++    csize: int
++    flags: int
++    offset: int
++
++
++def _cstr(data: bytes, pos: int) -> tuple[bytes, int]:
++    end = data.index(0, pos)
++    return data[pos:end], end + 1
++
++
++@dataclass
++class Layout:
++    blocks: list[Block]
++    info_at: int
++    info_size: int
++    info_size_at: int
++    info_seqs: list
++    info: bytes
++
++
++def parse_blocks(data: bytes) -> list[Block]:
++    return parse_layout(data).blocks
++
++
++def parse_layout(data: bytes) -> Layout:
++    try:
++        sig, pos = _cstr(data, 0)
++        if sig != b"UnityFS":
++            raise BundleError("A text bundle has an unexpected format.")
++        (version,) = struct.unpack_from(">I", data, pos)
++        _, pos = _cstr(data, pos + 4)
++        _, pos = _cstr(data, pos)
++        _, c_info, u_info, flags = struct.unpack_from(">qIII", data, pos)
++        info_size_at = pos + 8
++        pos += 20
++        if version >= 7:
++            pos = (pos + 15) & ~15
++        if not flags & 0x400 or flags & 0x80:
++            raise BundleError("A text bundle has an unexpected format.")
++        info_at = (pos + 65 + 15) & ~15
++        if flags & 0x3F not in (2, 3):
++            raise BundleError("A text bundle has an unexpected format.")
++        info_seqs, info = lz4_parse(data[info_at : info_at + c_info], u_info)
++        if lz4_encode(info_seqs, info) != data[info_at : info_at + c_info]:
++            raise BundleError("A text bundle uses an unexpected LZ4 layout.")
++        offset = (info_at + c_info + 15) & ~15
++        (count,) = struct.unpack_from(">i", info, 16)
++        blocks = []
++        for k in range(count):
++            usize, csize, bflags = struct.unpack_from(">IIH", info, 20 + 10 * k)
++            blocks.append(Block(usize, csize, bflags, offset))
++            offset += csize
++    except (ValueError, struct.error) as e:
++        raise BundleError("A text bundle has an unexpected format.") from e
++    if offset > len(data):
++        raise BundleError("A text bundle has an unexpected format.")
++    return Layout(blocks, info_at, c_info, info_size_at, info_seqs, info)
++
++
++def read_block(data: bytes, cipher: Cipher, blocks: list[Block], index: int):
++    """The block's (stored bytes, LZ4 stream, sequences, plain text)."""
++    blk = blocks[index]
++    if blk.flags & 0x3F not in (2, 3):
++        raise BundleError("A text bundle block is not LZ4 compressed.")
++    stored = data[blk.offset : blk.offset + blk.csize]
++    stream = cipher.decrypt(stored, index) if blk.flags & 0x100 else stored
++    seqs, plain = lz4_parse(stream, blk.usize)
++    if lz4_encode(seqs, plain) != stream:
++        raise BundleError("A text bundle block uses an unexpected LZ4 layout.")
++    return stored, stream, seqs, plain
++
++
++def find_table(plain: bytes) -> tuple[int, int]:
++    """(start, length) of the CSV text in the block, including its BOM."""
++    at = plain.find(TAG)
++    if at < 0 or plain.find(TAG, at + 1) >= 0:
++        raise BundleError("The startup text table was not found.")
++    pos = (at + len(TAG) + 3) & ~3
++    (length,) = struct.unpack_from("<i", plain, pos)
++    if not 0 < length <= len(plain) - pos - 4:
++        raise BundleError("The startup text table was not found.")
++    return pos + 4, length
++
++
++def csv_cells(text: str) -> list[list[tuple[str, int, int]]]:
++    """Rows of (value, start, end); start/end span the cell as written, with quotes."""
++    rows, row, i, n = [], [], 0, len(text)
++    while i < n:
++        start = i
++        if text[i] == '"':
++            i += 1
++            value = []
++            while True:
++                j = text.index('"', i)
++                value.append(text[i:j])
++                if j + 1 < n and text[j + 1] == '"':
++                    value.append('"')
++                    i = j + 2
++                    continue
++                i = j + 1
++                break
++            value = "".join(value)
++        else:
++            while i < n and text[i] not in ",\n":
++                i += 1
++            value = text[start:i]
++        row.append((value, start, i))
++        if i < n and text[i] == ",":
++            i += 1
++            if i == n or text[i] == "\n":
++                row.append(("", i, i))
++        if i < n and text[i] == "\n":
++            rows.append(row)
++            row = []
++            i += 1
++        elif i < n and text[i] != "," and text[i - 1] != ",":
++            raise BundleError("The startup text table has an unexpected format.")
++    if row:
++        rows.append(row)
++    return rows
++
++
++def _quote(value: str) -> str:
++    if any(c in value for c in ',"\n'):
++        return '"' + value.replace('"', '""') + '"'
++    return value
++
++
++def translate_csv(raw: bytes, strings: dict[str, str]) -> bytes:
++    """The CSV with each listed key's Japanese replaced, padded to the same length."""
++    has_bom = raw.startswith(BOM)
++    text = raw[len(BOM) :].decode("utf-8") if has_bom else raw.decode("utf-8")
++    rows = csv_cells(text)
++    header = [cell[0] for cell in rows[0]]
++    if "key" not in header or "jp" not in header:
++        raise BundleError("The startup text table has an unexpected format.")
++    key_col, jp_col = header.index("key"), header.index("jp")
++    edits = []
++    for row in rows[1:]:
++        if len(row) > jp_col and row[key_col][0] in strings:
++            _, start, end = row[jp_col]
++            edits.append((start, end, _quote(strings[row[key_col][0]])))
++    if not text.endswith(",\n"):
++        raise BundleError("The startup text table has an unexpected format.")
++    parts, pos = [], 0
++    for start, end, new in sorted(edits):
++        parts += [text[pos:start], new]
++        pos = end
++    parts.append(text[pos:])
++    body = "".join(parts).encode("utf-8")
++    room = len(raw) - len(body) - (len(BOM) if has_bom else 0)
++    if room < 0:
++        raise BundleError("The English startup text is longer than the Japanese.")
++    if not body.endswith(b",\n"):
++        raise BundleError("The startup text table has an unexpected format.")
++    body = body[:-1] + b" " * room + b"\n"
++    return (BOM if has_bom else b"") + body
++
++
++def translate_csv_table(plain: bytes, strings: dict[str, str]):
++    """(new plain, unchanged segments); the CSV keeps its length."""
++    start, length = find_table(plain)
++    csv = translate_csv(plain[start : start + length], strings)
++    new = plain[:start] + csv + plain[start + length :]
++    diff = [k for k in range(length) if csv[k] != plain[start + k]]
++    if not diff:
++        return new, [(0, 0, len(plain))]
++    a, b = start + diff[0], start + diff[-1] + 1
++    return new, [(0, 0, a), (b, b, len(plain) - b)]
++
++
++def _align4(n: int) -> int:
++    return (n + 3) & ~3
++
++
++def _string(data: bytes, pos: int) -> tuple[bytes, int]:
++    (n,) = struct.unpack_from("<i", data, pos)
++    if not 0 <= n <= len(data) - pos - 4:
++        raise BundleError("The interface label table has an unexpected format.")
++    return data[pos + 4 : pos + 4 + n], _align4(pos + 4 + n)
++
++
++def _put_string(out: bytearray, value: bytes) -> None:
++    out += struct.pack("<i", len(value)) + value
++    out += bytes(_align4(len(out)) - len(out))
++
++
++def read_labels(plain: bytes):
++    """(object start, label start, pairs, object end, size field position)."""
++    try:
++        (version,) = struct.unpack_from(">I", plain, 8)
++        if version < 22:
++            raise BundleError("The interface label table has an unexpected format.")
++        _, _, data_at = struct.unpack_from(">IQQ", plain, 20)
++        names, at = [], plain.find(LABELS)
++        while at >= 0:
++            if (
++                at >= 4
++                and at % 4 == 0
++                and plain[at - 4 : at] == struct.pack("<i", len(LABELS))
++            ):
++                names.append(at)
++            at = plain.find(LABELS, at + 1)
++        if len(names) != 1:
++            raise BundleError("The interface label table was not found.")
++        at = names[0]
++        _, pos = _string(plain, at - 4)
++        lang_at = pos
++        _, pos = _string(plain, pos)
++        (count,) = struct.unpack_from("<i", plain, pos)
++        pos += 4
++        pairs = []
++        for _ in range(count):
++            key, pos = _string(plain, pos)
++            value, pos = _string(plain, pos)
++            pairs.append((key.decode("utf-8"), value.decode("utf-8")))
++    except (struct.error, UnicodeDecodeError) as e:
++        raise BundleError("The interface label table has an unexpected format.") from e
++    entry = struct.pack("<qI", 0, pos - data_at)
++    size_at = plain.find(entry, 0, data_at)
++    if (
++        not data_at < at < pos
++        or size_at < 0
++        or plain.find(entry, size_at + 1, data_at) >= 0
++    ):
++        raise BundleError("The interface label table has an unexpected format.")
++    return data_at, lang_at, pairs, pos, size_at + 8
++
++
++def translate_labels(plain: bytes, strings: dict[str, str]):
++    """(new plain, unchanged segments): listed labels replaced, the object shrunk.
++
++    The object is followed by zeros up to its old end, so nothing after it moves; its
++    size in the file's object table is updated.
++    """
++    start, lang_at, pairs, end, size_at = read_labels(plain)
++    new = bytearray(plain[:lang_at])
++    segs = [(0, 0, size_at), (size_at + 4, size_at + 4, lang_at - size_at - 4)]
++    run = lang_at
++
++    def flush(upto):
++        if upto > run:
++            segs.append((run, len(new), upto - run))
++            new.extend(plain[run:upto])
++
++    # Keys the table does not have yet are appended.
++    known = {key for key, _ in pairs}
++    added = [key for key in strings if key not in known]
++    _, pos = _string(plain, lang_at)
++    if added:
++        flush(pos)
++        new += struct.pack("<i", len(pairs) + len(added))
++        run = pos + 4
++    pos += 4
++    for key, value in pairs:
++        _, pos = _string(plain, pos)
++        value_at = pos
++        _, pos = _string(plain, pos)
++        english = strings.get(key)
++        if english is not None and english != value:
++            flush(value_at)
++            _put_string(new, english.encode("utf-8"))
++            run = pos
++    flush(end)
++    for key in added:
++        _put_string(new, key.encode("utf-8"))
++        _put_string(new, strings[key].encode("utf-8"))
++    size = len(new) - start
++    if size > end - start:
++        raise BundleError("The English labels are longer than the Japanese.")
++    new += bytes(end - len(new))
++    segs.append((end, end, len(plain) - end))
++    new += plain[end:]
++    struct.pack_into("<I", new, size_at, size)
++    return bytes(new), [s for s in segs if s[2] > 0]
++
++
++def replace_strings(plain: bytes, strings: dict[str, str]):
++    """(new plain, unchanged segments): same-length string replacements.
++
++    `strings` maps the offset of a length-prefixed string to "OLD>NEW".
++    """
++    new = bytearray(plain)
++    spans = []
++    for spot, change in strings.items():
++        at = int(spot)
++        old, _, repl = (s.encode("utf-8") for s in change.partition(">"))
++        if (
++            len(old) != len(repl)
++            or at < 4
++            or plain[at : at + len(old)] != old
++            or plain[at - 4 : at] != struct.pack("<i", len(old))
++        ):
++            raise BundleError("A text bundle has an unexpected format.")
++        new[at : at + len(repl)] = repl
++        spans.append((at, at + len(repl)))
++    segs, pos = [], 0
++    for a, b in sorted(spans):
++        if a > pos:
++            segs.append((pos, pos, a - pos))
++        pos = b
++    if pos < len(plain):
++        segs.append((pos, pos, len(plain) - pos))
++    return bytes(new), segs
++
++
++EDITORS = {
++    "csv": translate_csv_table,
++    "labels": translate_labels,
++    "replace": replace_strings,
++}
++
++
++def _bundle(data: bytes, info: TextBundle) -> bytes:
++    sub = data[info.offset : info.offset + info.size]
++    if len(sub) != info.size:
++        raise BundleError("A text bundle has an unexpected format.")
++    return sub
++
++
++def decode(data: bytes, info: TextBundle):
++    """(layout, cipher, {block: (stored, sequences, plain)}) for the table's blocks."""
++    sub = _bundle(data, info)
++    cipher = Cipher(bytes.fromhex(info.key))
++    layout = parse_layout(sub)
++    wanted = list(info.blocks)
++    if not wanted or wanted != list(range(wanted[0], wanted[-1] + 1)):
++        raise BundleError("A text bundle has an unexpected format.")
++    if wanted[-1] >= len(layout.blocks):
++        raise BundleError("A text bundle has an unexpected format.")
++    parts = {}
++    for i in wanted:
++        stored, _, seqs, plain = read_block(sub, cipher, layout.blocks, i)
++        parts[i] = (stored, seqs, plain)
++    return layout, cipher, parts
++
++
++def table_plain(data: bytes, info: TextBundle) -> bytes:
++    return b"".join(p[2] for p in decode(data, info)[2].values())
++
++
++def _moved_sequences(chunks, segs):
++    """Old sequences (as positions in the new plain text) whose bytes only moved.
++
++    `chunks` are (decoded size, sequences) of the consecutive blocks.
++    """
++    olds = [s[0] for s in segs]
++
++    def new_place(g):
++        k = bisect.bisect_right(olds, g) - 1
++        if k < 0:
++            return None, None
++        old_at, new_at, length = segs[k]
++        return (
++            (g - old_at + new_at, old_at + length)
++            if g < old_at + length
++            else (None, None)
++        )
++
++    moved, base = [], 0
++    for usize, seqs in chunks:
++        for start, seq_lit, off, ml in seqs:
++            if not ml:
++                continue
++            g, lit = base + start, seq_lit
++            at, seg_end = new_place(g)
++            if at is None or g + lit + ml > seg_end:
++                g, lit = g + lit, 0
++                at, seg_end = new_place(g)
++                if at is None or g + ml > seg_end:
++                    continue
++            src, _ = new_place(g + lit - off)
++            offs = [off]
++            if src is not None and src < at + lit and at + lit - src != off:
++                offs.append(at + lit - src)
++            moved.append((at, lit, offs, ml))
++        base += usize
++    return moved
++
++
++def _kept(moved, new: bytes, pos: int) -> list:
++    """The moved sequences that fall inside this block and still decode correctly."""
++    n = len(new)
++    kept = []
++    for s, lit, offs, ml in moved:
++        if pos <= s and s + lit + ml <= pos + n - 5 and s + lit <= pos + n - 12:
++            for off in offs:
++                if off <= MAX_OFFSET and _valid_match(new, s - pos, lit, off, ml):
++                    kept.append((s - pos, lit, off, ml))
++                    break
++    return kept
++
++
++def _same_length_segments(old: bytes, new: bytes):
++    diff = [k for k in range(len(old)) if old[k] != new[k]]
++    if not diff:
++        return [(0, 0, len(old))]
++    a, b = diff[0], diff[-1] + 1
++    return [(0, 0, a), (b, b, len(old) - b)]
++
++
++def _plan_of(stream: bytes, usize: int) -> list[int]:
++    """The LZ4 parse of our rebuilt stream as flat (literals, offset, match) triples."""
++    flat: list[int] = []
++    for _, lit, off, ml in lz4_parse(stream, usize)[0]:
++        flat += (lit, off, ml)
++    return flat
++
++
++def _from_plan(flat, plain: bytes) -> bytes:
++    """Encode `plain` with a recorded parse: no match search, so it takes milliseconds.
++
++    The plan holds only lengths and offsets; the bytes come from the player's own file
++    and the English text. A plan that does not fit this text raises BundleError."""
++    if len(flat) % 3:
++        raise BundleError("Bad rebuild plan.")
++    seqs, pos = [], 0
++    for k in range(0, len(flat), 3):
++        lit, off, ml = flat[k : k + 3]
++        seqs.append((pos, lit, off, ml))
++        pos += lit + ml
++    if pos != len(plain):
++        raise BundleError("The rebuild plan does not fit this text.")
++    stream = lz4_encode(seqs, plain)
++    if lz4_parse(stream, len(plain))[1] != plain:
++        raise BundleError("The rebuild plan does not fit this text.")
++    return stream
++
++
++def build_plan(data: bytes, info: TextBundle) -> dict:
++    """The parse choices of a full rebuild, so installs can skip the slow search."""
++    return _changed(data, info, None)[3]
++
++
++def changed_range(
++    data: bytes, info: TextBundle, plan: dict | None = None
++) -> tuple[int, int, bytes]:
++    """(start, end, new bytes) of the file range the patch rewrites.
++
++    Changed blocks share the compressed space of the blocks they span: all but the
++    last take what they need, and the last is packed to exactly what is left, so the
++    bundle keeps its length. If block sizes change, the block table is rewritten too,
++    to exactly its old compressed size. With a `plan` from build_plan the blocks are
++    encoded from the recorded parse instead of searched for.
++    """
++    return _changed(data, info, plan)[:3]
++
++
++def _changed(data: bytes, info: TextBundle, plan: dict | None):
++    record: dict = {"blocks": {}, "table": None}
++    sub = _bundle(data, info)
++    layout, cipher, parts = decode(data, info)
++    blocks = layout.blocks
++    new_plain, segs = EDITORS[info.kind](
++        b"".join(p[2] for p in parts.values()), info.strings
++    )
++    moved = _moved_sequences([(blocks[i].usize, parts[i][1]) for i in parts], segs)
++    news, kept, changed, pos = {}, {}, [], 0
++    for i in parts:
++        blk = blocks[i]
++        new = new_plain[pos : pos + blk.usize]
++        if len(new) != blk.usize:
++            raise BundleError("A text bundle changed length.")
++        news[i] = new
++        if new != parts[i][2]:
++            changed.append(i)
++            kept[i] = _kept(moved, new, pos)
++        pos += blk.usize
++    if not changed:
++        return 0, 0, b"", record
++    first, last = changed[0], changed[-1]
++    span = range(first, last + 1)
++
++    def encode(i, target):
++        if plan is not None:
++            flat = plan.get("blocks", {}).get(str(i))
++            if flat is None:
++                raise BundleError("The rebuild plan does not fit this text.")
++            stream = _from_plan(flat, news[i])
++            if target is not None and len(stream) != target:
++                raise BundleError("The rebuild plan does not fit this text.")
++        else:
++            stream = rewrite(kept[i], news[i], target)
++        record["blocks"][str(i)] = _plan_of(stream, len(news[i]))
++        return stream
++
++    streams = {i: encode(i, None) for i in changed[:-1]}
++    used = sum(len(s) for s in streams.values()) + sum(
++        blocks[i].csize for i in span if i not in changed
++    )
++    streams[last] = encode(last, sum(blocks[i].csize for i in span) - used)
++    stored, sizes = [], {}
++    for i in span:
++        if i not in streams:
++            stored.append(parts[i][0])
++            continue
++        if lz4_parse(streams[i], blocks[i].usize)[1] != news[i]:
++            raise BundleError("A rebuilt text block did not verify.")
++        sizes[i] = len(streams[i])
++        flags = blocks[i].flags
++        stored.append(cipher.encrypt(streams[i], i) if flags & 0x100 else streams[i])
++    start, prefix = blocks[first].offset, b""
++    if any(sizes[i] != blocks[i].csize for i in sizes):
++        table = bytearray(layout.info)
++        for i, size in sizes.items():
++            struct.pack_into(">I", table, 20 + 10 * i + 4, size)
++        table = bytes(table)
++        table_moved = _moved_sequences(
++            [(len(table), layout.info_seqs)], _same_length_segments(layout.info, table)
++        )
++        table_kept = _kept(table_moved, table, 0)
++        data_at = blocks[0].offset
++        planned = plan.get("table") if plan is not None else None
++        if plan is not None and not planned:
++            raise BundleError("The rebuild plan does not fit this text.")
++        try:
++            if planned:
++                if planned["mode"] != "fit":
++                    raise BundleError("grow")
++                packed = _from_plan(planned["seqs"], table)
++                if len(packed) != layout.info_size:
++                    raise BundleError("The rebuild plan does not fit this text.")
++            else:
++                packed = rewrite(table_kept, table, layout.info_size)
++            start = layout.info_at
++            prefix = (
++                packed + sub[layout.info_at + layout.info_size : blocks[first].offset]
++            )
++            record["table"] = {"mode": "fit", "seqs": _plan_of(packed, len(table))}
++        except BundleError:
++            if planned and planned["mode"] == "grow":
++                packed = _from_plan(planned["seqs"], table)
++            elif planned:
++                raise
++            else:
++                packed = rewrite(table_kept, table, None)
++            record["table"] = {"mode": "grow", "seqs": _plan_of(packed, len(table))}
++            if layout.info_at + len(packed) > data_at:
++                raise
++            start = layout.info_size_at
++            prefix = (
++                struct.pack(">I", len(packed))
++                + sub[layout.info_size_at + 4 : layout.info_at]
++                + packed
++                + bytes(data_at - layout.info_at - len(packed))
++                + sub[data_at : blocks[first].offset]
++            )
++    end = blocks[last].offset + blocks[last].csize
++    return info.offset + start, info.offset + end, prefix + b"".join(stored), record
++
++
++def patched_bytes(data: bytes, info: TextBundle, plan: dict | None = None) -> bytes:
++    """The patched file. A `plan` (build_plan) makes this fast; if it does not fit, the
++    full rebuild runs instead, so a stale plan only costs time."""
++    if plan:
++        try:
++            return _patched(data, info, plan)
++        except BundleError:
++            pass
++    return _patched(data, info, None)
++
++
++def _patched(data: bytes, info: TextBundle, plan: dict | None) -> bytes:
++    start, end, new = changed_range(data, info, plan)
++    out = data[:start] + new + data[end:]
++    expected = EDITORS[info.kind](table_plain(data, info), info.strings)[0]
++    if len(out) != len(data) or table_plain(out, info) != expected:
++        raise BundleError("A rebuilt text bundle did not verify.")
++    return out
++
++
++def restored_bytes(data: bytes, info: TextBundle, backup: bytes) -> bytes:
++    if len(backup) != info.backup_end - info.backup_start:
++        raise BundleError("The text backup does not match.")
++    return data[: info.backup_start] + backup + data[info.backup_end :]
+diff --git a/apenglish/engine.py b/apenglish/engine.py
+new file mode 100644
+index 00000000..9edfef16
+--- /dev/null
++++ b/apenglish/engine.py
+@@ -0,0 +1,676 @@
++from __future__ import annotations
++
++import hashlib
++import json
++import lzma
++import os
++import string
++import struct
++import subprocess
++import sys
++import tempfile
++from array import array
++from dataclasses import dataclass, field
++from pathlib import Path
++
++from . import bundles
++
++SPAN = 0x1018
++PAGE = 4096
++PERIOD = 256 * PAGE
++U32 = struct.Struct("<I")
++BUCKET_ITEM = struct.Struct("<QI")
++EXE_NAME = "AzurPromiliaJP.exe"
++DATA_DIR = "AzurPromiliaJP_Data"
++LAUNCHER_CONFIG = "game-launcher-config.json"
++MAGIC = b"APEN-PATCH-1\n"
++CREATE_NO_WINDOW = 0x08000000
++BACKUP_DIR = (
++    Path(os.environ.get("LOCALAPPDATA", Path.home())) / "AP-English-Patcher" / "backup"
++)
++
++
++class PatchError(Exception):
++    pass
++
++
++@dataclass
++class FileInfo:
++    role: str
++    name: str
++    package: str
++    stock_sha256: str
++    patched_sha256: str
++    seed: bytes
++
++
++@dataclass
++class PatchData:
++    version: str
++    build: str
++    files: dict[str, FileInfo]
++    stock_count: int
++    new_strings: list[bytes]
++    new_hashes: array  # uint64 spookyhash of each new string
++    edits: array  # flat uint32 triples: offset, stock value, patched value
++    game_version: str = ""
++    text_bundles: list[bundles.TextBundle] = field(default_factory=list)
++    bundle_plans: dict = field(default_factory=dict)
++
++    @property
++    def game_label(self) -> str:
++        if self.game_version:
++            return f"game {self.game_version} (build {self.build})"
++        return f"game build {self.build}"
++
++
++def save_patch_data(path: Path, data: PatchData) -> None:
++    strings_blob = b"".join(U32.pack(len(s)) + s for s in data.new_strings)
++    blobs = [
++        data.files["pool"].seed,
++        data.files["table"].seed,
++        data.new_hashes.tobytes(),
++        data.edits.tobytes(),
++        strings_blob,
++    ]
++    header = {
++        "version": data.version,
++        "build": data.build,
++        "game_version": data.game_version,
++        "stock_count": data.stock_count,
++        "new_strings": len(data.new_strings),
++        "edits": len(data.edits) // 3,
++        "files": {
++            role: {
++                k: getattr(f, k)
++                for k in ("name", "package", "stock_sha256", "patched_sha256")
++            }
++            for role, f in data.files.items()
++        },
++        "blob_sizes": [len(b) for b in blobs],
++    }
++    if data.text_bundles:
++        header["bundles"] = [b.as_json() for b in data.text_bundles]
++    if data.bundle_plans:
++        header["plans"] = data.bundle_plans
++    head = json.dumps(header, ensure_ascii=False).encode("utf-8")
++    payload = MAGIC + U32.pack(len(head)) + head + b"".join(blobs)
++    path.write_bytes(lzma.compress(payload, preset=9))
++
++
++def load_patch_data(path: Path | None = None) -> PatchData:
++    if path is None:
++        base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
++        path = base / "data" / "patch-data.bin"
++    raw = lzma.decompress(path.read_bytes())
++    if not raw.startswith(MAGIC):
++        raise PatchError("The patch data file is damaged.")
++    pos = len(MAGIC)
++    (head_len,) = U32.unpack_from(raw, pos)
++    pos += 4
++    header = json.loads(raw[pos : pos + head_len].decode("utf-8"))
++    pos += head_len
++    blobs = []
++    for size in header["blob_sizes"]:
++        blobs.append(raw[pos : pos + size])
++        pos += size
++    seed_pool, seed_table, hashes_blob, edits_blob, strings_blob = blobs
++    hashes = array("Q")
++    hashes.frombytes(hashes_blob)
++    edits = array("I")
++    edits.frombytes(edits_blob)
++    strings_list, p = [], 0
++    for _ in range(header["new_strings"]):
++        (n,) = U32.unpack_from(strings_blob, p)
++        strings_list.append(strings_blob[p + 4 : p + 4 + n])
++        p += 4 + n
++    seeds = {"pool": seed_pool, "table": seed_table}
++    files = {
++        role: FileInfo(role=role, seed=seeds[role], **info)
++        for role, info in header["files"].items()
++    }
++    assert len(hashes) == len(strings_list) and len(edits) == 3 * header["edits"]
++    return PatchData(
++        header["version"],
++        header["build"],
++        files,
++        header["stock_count"],
++        strings_list,
++        hashes,
++        edits,
++        header.get("game_version", ""),
++        [bundles.TextBundle(**b) for b in header.get("bundles", [])],
++        header.get("plans", {}),
++    )
++
++
++def _period_stream(seed: bytes) -> bytes:
++    # Byte at absolute position p is seed[((p & 4095) + seed[(p >> 12) & 255]) & 4095].
++    return b"".join(seed[s:] + seed[:s] for s in (seed[k] for k in range(256)))
++
++
++def crypt_body(body, seed: bytes) -> bytes:
++    period = _period_stream(seed)
++    body = memoryview(body)
++    out = bytearray(len(body))
++    pos, i, n = SPAN, 0, len(body)
++    while i < n:
++        off = pos % PERIOD
++        take = min(PERIOD - off, n - i)
++        a = int.from_bytes(body[i : i + take], "little")
++        b = int.from_bytes(period[off : off + take], "little")
++        out[i : i + take] = (a ^ b).to_bytes(take, "little")
++        i += take
++        pos += take
++    return bytes(out)
++
++
++def _u(data, offset):
++    return U32.unpack_from(data, offset)[0]
++
++
++def parse_pool(data):
++    total, start, index, body, buckets, hashes = struct.unpack_from("<6I", data)
++    if not (start == SPAN and index == start + 24 and body == index + 4 * buckets):
++        raise PatchError("Unexpected string pool layout.")
++    raw_end, begin, offsets, strings_at, count = struct.unpack_from("<5I", data, total)
++    if not (
++        begin == total + SPAN
++        and offsets == begin + 20
++        and strings_at == offsets + 4 * count
++        and total + raw_end == len(data)
++    ):
++        raise PatchError("Unexpected string pool layout.")
++    return (
++        total,
++        index - SPAN,
++        body - SPAN,
++        buckets,
++        hashes,
++        offsets - SPAN,
++        strings_at - SPAN,
++        count,
++    )
++
++
++def _write_pool(buckets_payload, offsets_table, buckets, hash_total, hash_data):
++    hash_length = 24 + 4 * buckets + len(buckets_payload)
++    out = bytearray(
++        struct.pack(
++            "<6I", hash_length, SPAN, SPAN + 24, SPAN + hash_data, buckets, hash_total
++        )
++    )
++    out += offsets_table.tobytes()
++    out += buckets_payload
++    return out, hash_length
++
++
++def rebuild_pool(data, stock_count, new_strings, new_hashes):
++    (
++        total,
++        hash_indices,
++        hash_data,
++        buckets,
++        hash_total,
++        old_offsets,
++        old_strings,
++        count,
++    ) = parse_pool(data)
++    if count != stock_count:
++        raise PatchError("The string pool is not the expected stock version.")
++    additions = {}
++    for i, h in enumerate(new_hashes):
++        additions.setdefault(h % buckets, []).append((h, stock_count + i))
++    offsets = array("I", bytes(4 * buckets))
++    payload = bytearray()
++    cursor = hash_data + SPAN
++    for bucket in range(buckets):
++        old = _u(data, hash_indices + 4 * bucket)
++        added = additions.get(bucket, ())
++        if not old and not added:
++            continue
++        old_count = 0
++        if old:
++            if old != cursor:
++                raise PatchError("Unexpected string pool layout.")
++            old_count = _u(data, old - SPAN)
++            cursor += 4 + 12 * old_count
++        offsets[bucket] = hash_data + SPAN + len(payload)
++        payload += U32.pack(old_count + len(added))
++        if old:
++            payload += data[old - SPAN + 4 : old - SPAN + 4 + 12 * old_count]
++        for record in added:
++            payload += BUCKET_ITEM.pack(*record)
++    out, hash_length = _write_pool(
++        payload, offsets, buckets, hash_total + len(new_strings), hash_data
++    )
++    values_count = count + len(new_strings)
++    start = SPAN + hash_length
++    offsets_at = start + 20
++    string_start = offsets_at + 4 * values_count
++    delta = string_start - (old_strings + SPAN)
++    values = array("I")
++    values.frombytes(data[old_offsets:old_strings])
++    values = array("I", (v + delta for v in values))
++    tail = bytearray(data[old_strings:])
++    for s in new_strings:
++        values.append(string_start + len(tail))
++        tail += U32.pack(len(s)) + s
++    out += struct.pack(
++        "<5I",
++        20 + len(values) * 4 + len(tail),
++        start,
++        offsets_at,
++        string_start,
++        values_count,
++    )
++    out += values.tobytes()
++    out += tail
++    return bytes(out)
++
++
++def strip_pool(data, stock_count):
++    (
++        total,
++        hash_indices,
++        hash_data,
++        buckets,
++        hash_total,
++        old_offsets,
++        old_strings,
++        count,
++    ) = parse_pool(data)
++    removed = count - stock_count
++    if removed < 0:
++        raise PatchError("The string pool is smaller than the stock version.")
++    offsets = array("I", bytes(4 * buckets))
++    payload = bytearray()
++    for bucket in range(buckets):
++        old = _u(data, hash_indices + 4 * bucket)
++        if not old:
++            continue
++        n = _u(data, old - SPAN)
++        base = old - SPAN + 4
++        kept = [
++            data[base + 12 * j : base + 12 * j + 12]
++            for j in range(n)
++            if BUCKET_ITEM.unpack_from(data, base + 12 * j)[1] < stock_count
++        ]
++        if not kept:
++            continue
++        offsets[bucket] = hash_data + SPAN + len(payload)
++        payload += U32.pack(len(kept)) + b"".join(kept)
++    out, hash_length = _write_pool(
++        payload, offsets, buckets, hash_total - removed, hash_data
++    )
++    start = SPAN + hash_length
++    offsets_at = start + 20
++    string_start = offsets_at + 4 * stock_count
++    values = array("I")
++    values.frombytes(data[old_offsets : old_offsets + 4 * stock_count])
++    end = (_u(data, old_offsets + 4 * stock_count) - SPAN) if removed else len(data)
++    delta = string_start - (old_strings + SPAN)
++    values = array("I", (v + delta for v in values))
++    tail = data[old_strings:end]
++    out += struct.pack(
++        "<5I",
++        20 + len(values) * 4 + len(tail),
++        start,
++        offsets_at,
++        string_start,
++        stock_count,
++    )
++    out += values.tobytes()
++    out += tail
++    return bytes(out)
++
++
++def normalize_game_dir(path: Path) -> Path:
++    path = Path(path)
++    if path.is_file():
++        path = path.parent
++    if path.name.lower() == DATA_DIR.lower():
++        path = path.parent
++    return path
++
++
++def is_game_dir(path: Path) -> bool:
++    return (path / EXE_NAME).is_file() and (path / DATA_DIR / ".res").is_dir()
++
++
++def find_game_dirs():
++    rels = [
++        r"YostarGames\AZUPRO_JP",
++        r"Games\YostarGames\AZUPRO_JP",
++        r"Program Files\YostarGames\AZUPRO_JP",
++        r"Program Files (x86)\YostarGames\AZUPRO_JP",
++    ]
++    for letter in string.ascii_uppercase:
++        root = Path(f"{letter}:\\")
++        try:
++            if not root.exists():
++                continue
++        except OSError:
++            continue
++        for rel in rels:
++            candidate = root / rel
++            if is_game_dir(candidate):
++                yield candidate
++
++
++def game_is_running() -> bool:
++    try:
++        out = subprocess.check_output(
++            ["tasklist.exe", "/FI", f"IMAGENAME eq {EXE_NAME}", "/FO", "CSV", "/NH"],
++            creationflags=CREATE_NO_WINDOW,
++        )
++    except (OSError, subprocess.CalledProcessError):
++        return False
++    return EXE_NAME.lower().encode() in out.lower()
++
++
++def _paths(game: Path, info: FileInfo) -> Path:
++    return game / DATA_DIR / ".res" / info.package / "BundleFiles" / info.name
++
++
++def installed_game_version(game: Path) -> str:
++    try:
++        config = json.loads((game / LAUNCHER_CONFIG).read_text(encoding="utf-8"))
++        return str(config.get("version", ""))
++    except (OSError, ValueError, AttributeError):
++        return ""
++
++
++def installed_builds(game: Path, package: str) -> set[str]:
++    folder = game / DATA_DIR / ".res" / package / "ManifestFiles"
++    prefix = f"0release_{package}_"
++    return {
++        p.name[len(prefix) : -len(".bytes")] for p in folder.glob(f"{prefix}*.bytes")
++    }
++
++
++def current_build(game: Path, package: str) -> str:
++    """The package's newest manifest build (an update can leave older ones behind)."""
++    builds = [b for b in installed_builds(game, package) if b.isdigit()]
++    return max(builds, key=int) if builds else ""
++
++
++def _wrong_build_message(game: Path, patch: PatchData, builds: set[str]) -> str:
++    others = sorted(builds - {patch.build})
++    version = installed_game_version(game)
++    if others:
++        found = f"build {', '.join(others)}"
++        if version and version != patch.game_version:
++            found = f"{version} ({found})"
++        installed = f"the installed game is {found}"
++    else:
++        installed = "the installed game's version files were not found"
++    return (
++        f"This patch is for {patch.game_label}, but {installed}. "
++        "Wait for an updated patch."
++    )
++
++
++@dataclass
++class Status:
++    kind: str
++    message: str
++    states: dict | None = None
++
++
++def inspect(game: Path, patch: PatchData) -> Status:
++    game = normalize_game_dir(game)
++    if not is_game_dir(game):
++        return Status("not_found", f"{EXE_NAME} was not found in this folder.")
++    builds = {current_build(game, info.package) for info in patch.files.values()} - {""}
++    targets = {role: _paths(game, info) for role, info in patch.files.items()}
++    if builds != {patch.build} or not all(t.is_file() for t in targets.values()):
++        return Status("wrong_build", _wrong_build_message(game, patch, builds))
++    states = {}
++    for role, info in patch.files.items():
++        target = targets[role]
++        digest = hashlib.sha256(target.read_bytes()).hexdigest()
++        states[role] = (
++            "stock"
++            if digest == info.stock_sha256
++            else "patched"
++            if digest == info.patched_sha256
++            else "other"
++        )
++    for info in patch.text_bundles:
++        state = _bundle_state(game, info)
++        if state:
++            states[info.role] = state
++    values = set(states.values())
++    if values == {"stock"}:
++        return Status("stock", "Original Japanese text is installed.", states)
++    if values == {"patched"}:
++        return Status("patched", f"English patch {patch.version} is installed.", states)
++    if "other" not in values:
++        return Status(
++            "mixed",
++            "The patch is only partly installed. Install or restore to fix it.",
++            states,
++        )
++    return Status(
++        "unknown",
++        "The text files were changed by something else (another patch version or "
++        "a game update). Use the in-game resource check to restore the original "
++        "files, then try again.",
++        states,
++    )
++
++
++def _sha(data: bytes) -> str:
++    return hashlib.sha256(data).hexdigest()
++
++
++def _bundle_path(game: Path, info: bundles.TextBundle) -> Path:
++    return game / Path(info.path.replace("\\", "/"))
++
++
++def _bundle_state(game: Path, info: bundles.TextBundle) -> str | None:
++    """stock or patched; None when missing or changed by something else (skipped)."""
++    target = _bundle_path(game, info)
++    if not target.is_file():
++        return None
++    digest = _sha(target.read_bytes())
++    if digest == info.stock_sha256:
++        return "stock"
++    if digest == info.patched_sha256:
++        return "patched"
++    return None
++
++
++def _bundle_groups(patch: PatchData) -> list[list[bundles.TextBundle]]:
++    """The text bundles grouped by file, in patch-data order."""
++    groups: dict[str, list[bundles.TextBundle]] = {}
++    for info in patch.text_bundles:
++        groups.setdefault(info.path, []).append(info)
++    return list(groups.values())
++
++
++def _backup_path(info: bundles.TextBundle) -> Path:
++    return BACKUP_DIR / f"{info.role}-{info.stock_sha256[:16]}.bin"
++
++
++def _bundle_replacement(
++    game: Path,
++    infos: list[bundles.TextBundle],
++    to_patched: bool,
++    plans: dict | None = None,
++):
++    """One file's new bytes. Several bundles in one file are edited in order; they
++    share the file's stock and patched hashes."""
++    plans = plans or {}
++    target = _bundle_path(game, infos[0])
++    current = target.read_bytes()
++    new = current
++    try:
++        for info in infos if to_patched else reversed(infos):
++            if to_patched:
++                original = new[info.backup_start : info.backup_end]
++                if _sha(original) != info.backup_sha256:
++                    raise PatchError(
++                        f"{target.name} does not match the tested version."
++                    )
++                new = bundles.patched_bytes(new, info, plans.get(info.role))
++                backup = _backup_path(info)
++                backup.parent.mkdir(parents=True, exist_ok=True)
++                if not backup.is_file() or backup.read_bytes() != original:
++                    backup.write_bytes(original)
++            else:
++                saved = _backup_path(info)
++                original = saved.read_bytes() if saved.is_file() else b""
++                if _sha(original) != info.backup_sha256:
++                    raise PatchError(
++                        f"The saved original of {target.name} is missing, so its "
++                        "English text cannot be removed here. Use the in-game resource "
++                        "check to restore the original files."
++                    )
++                new = bundles.restored_bytes(new, info, original)
++    except bundles.BundleError as e:
++        raise PatchError(f"{target.name}: {e}") from e
++    info = infos[0]
++    expected = info.patched_sha256 if to_patched else info.stock_sha256
++    if _sha(new) != expected:
++        raise PatchError(
++            f"The rebuilt {target.name} did not match the tested version. "
++            "Nothing was changed."
++        )
++    return target, current, new
++
++
++def _patched_pool(raw: bytes, patch: PatchData) -> bytes:
++    info = patch.files["pool"]
++    plain = crypt_body(memoryview(raw)[SPAN:], info.seed)
++    built = rebuild_pool(plain, patch.stock_count, patch.new_strings, patch.new_hashes)
++    return raw[:SPAN] + crypt_body(built, info.seed)
++
++
++def _stock_pool(raw: bytes, patch: PatchData) -> bytes:
++    info = patch.files["pool"]
++    plain = crypt_body(memoryview(raw)[SPAN:], info.seed)
++    return raw[:SPAN] + crypt_body(strip_pool(plain, patch.stock_count), info.seed)
++
++
++def _swap_table(raw: bytes, patch: PatchData, to_patched: bool) -> bytes:
++    info = patch.files["table"]
++    plain = bytearray(crypt_body(memoryview(raw)[SPAN:], info.seed))
++    e = patch.edits
++    for k in range(0, len(e), 3):
++        offset, before, after = e[k], e[k + 1], e[k + 2]
++        if not to_patched:
++            before, after = after, before
++        if U32.unpack_from(plain, offset)[0] != before:
++            raise PatchError("The table archive does not match the expected version.")
++        U32.pack_into(plain, offset, after)
++    return raw[:SPAN] + crypt_body(plain, info.seed)
++
++
++def _install(replacements, progress):
++    staged = []
++    try:
++        for target, _, new in replacements:
++            fd, name = tempfile.mkstemp(
++                dir=target.parent, prefix=target.name + ".", suffix=".tmp"
++            )
++            with os.fdopen(fd, "wb") as f:
++                f.write(new)
++                f.flush()
++                os.fsync(f.fileno())
++            stage = Path(name)
++            staged.append(stage)
++            if stage.read_bytes() != new:
++                raise PatchError(
++                    f"Could not write a verified copy next to {target.name}."
++                )
++        if game_is_running():
++            raise PatchError("Azur Promilia is running. Close the game and try again.")
++        done = []
++        try:
++            for (target, current, new), stage in zip(replacements, staged, strict=True):
++                if target.read_bytes() != current:
++                    raise PatchError(
++                        f"{target.name} changed while patching. Nothing was changed."
++                    )
++                progress(f"Replacing {target.name}...")
++                os.replace(stage, target)
++                done.append((target, current))
++                if target.read_bytes() != new:
++                    raise PatchError(f"Verification failed for {target.name}.")
++        except BaseException:
++            for target, current in reversed(done):
++                target.write_bytes(current)
++            raise
++    except PermissionError as e:
++        raise PatchError(
++            "Windows refused to write to the game folder. Close the game and the "
++            "launcher, or run this patcher as administrator."
++        ) from e
++    finally:
++        for stage in staged:
++            stage.unlink(missing_ok=True)
++
++
++def _run(game: Path, patch: PatchData, to_patched: bool, progress) -> str:
++    game = normalize_game_dir(game)
++    status = inspect(game, patch)
++    if status.kind in ("not_found", "wrong_build", "unknown"):
++        raise PatchError(status.message)
++    if game_is_running():
++        raise PatchError("Azur Promilia is running. Close the game and try again.")
++    want = "patched" if to_patched else "stock"
++    if status.kind == want:
++        return status.message
++    # Pool first when patching (adds strings), table first when restoring.
++    order = ("pool", "table") if to_patched else ("table", "pool")
++    replacements = []
++    for role in order:
++        info = patch.files[role]
++        target = _paths(game, info)
++        current = target.read_bytes()
++        if status.states[role] == want:
++            continue
++        progress(f"Building {target.name}...")
++        if role == "pool":
++            new = (
++                _patched_pool(current, patch)
++                if to_patched
++                else _stock_pool(current, patch)
++            )
++        else:
++            new = _swap_table(current, patch, to_patched)
++        expected = info.patched_sha256 if to_patched else info.stock_sha256
++        if _sha(new) != expected:
++            raise PatchError(
++                f"The rebuilt {target.name} did not match the tested version. "
++                "Nothing was changed."
++            )
++        replacements.append((target, current, new))
++    for infos in _bundle_groups(patch):
++        if status.states.get(infos[0].role) not in (None, want):
++            progress(f"Building {_bundle_path(game, infos[0]).name}...")
++            replacements.append(
++                _bundle_replacement(game, infos, to_patched, patch.bundle_plans)
++            )
++    _install(replacements, progress)
++    final = inspect(game, patch)
++    if final.kind != want:
++        raise PatchError(
++            "The files were written but did not verify. Use the in-game resource check "
++            "to restore the original files."
++        )
++    return final.message
++
++
++def _quiet(_message: str) -> None:
++    pass
++
++
++def install(game: Path, patch: PatchData, progress=_quiet) -> str:
++    return _run(game, patch, True, progress)
++
++
++def restore(game: Path, patch: PatchData, progress=_quiet) -> str:
++    return _run(game, patch, False, progress)
+diff --git a/apenglish/updates.py b/apenglish/updates.py
+new file mode 100644
+index 00000000..87d7b236
+--- /dev/null
++++ b/apenglish/updates.py
+@@ -0,0 +1,205 @@
++"""Check GitHub for a newer patch release and download its patch data.
++
++Only talks to this repository's public releases: it reads the release list and, when
++the user asks for it, downloads the release's patch-data.bin and its SHA-256. It never
++downloads or runs a program.
++"""
++
++from __future__ import annotations
++
++import hashlib
++import json
++import os
++import re
++import urllib.request
++from dataclasses import dataclass
++from pathlib import Path
++
++from . import engine
++
++REPO = "torikushiii/AzurPromiliaEnglish"
++LATEST_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
++RELEASES_PAGE = f"https://github.com/{REPO}/releases/"
++DOWNLOADS = f"https://github.com/{REPO}/releases/download/"
++DATA_ASSET = "patch-data.bin"
++HASH_ASSET = "patch-data.bin.sha256"
++MAX_DATA_BYTES = 64 * 1024 * 1024
++DATA_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "AP-English-Patcher"
++DOWNLOADED = DATA_DIR / DATA_ASSET
++
++
++class UpdateError(Exception):
++    pass
++
++
++@dataclass(frozen=True)
++class Release:
++    version: str
++    url: str
++    data_url: str = ""
++    hash_url: str = ""
++
++    @property
++    def has_data(self) -> bool:
++        return bool(self.data_url and self.hash_url)
++
++
++def parse_version(text: str) -> tuple[int, ...] | None:
++    match = re.fullmatch(r"v?(\d+(?:\.\d+)*)", text.strip())
++    return tuple(int(part) for part in match.group(1).split(".")) if match else None
++
++
++def is_newer(candidate: str, current: str) -> bool:
++    new, mine = parse_version(candidate), parse_version(current)
++    return bool(new and mine and new > mine)
++
++
++def release_from_json(data: dict, current: str) -> Release | None:
++    """The release in GitHub's JSON if it is newer than `current`, else None."""
++    tag = str(data.get("tag_name", ""))
++    if not is_newer(tag, current):
++        return None
++    url = str(data.get("html_url", ""))
++    if not url.startswith(RELEASES_PAGE):  # only ever open this repository's releases
++        url = RELEASES_PAGE + "latest"
++    assets = {}
++    for asset in data.get("assets") or []:
++        name = str(asset.get("name", ""))
++        link = str(asset.get("browser_download_url", ""))
++        if link.startswith(DOWNLOADS) and link.endswith("/" + name):
++            assets[name] = link
++    return Release(
++        tag.lstrip("v"), url, assets.get(DATA_ASSET, ""), assets.get(HASH_ASSET, "")
++    )
++
++
++def _get(url: str, current: str, timeout: float, limit: int) -> bytes:
++    request = urllib.request.Request(
++        url, headers={"User-Agent": f"AP-English-Patcher/{current}"}
++    )
++    with urllib.request.urlopen(request, timeout=timeout) as response:
++        data = response.read(limit + 1)
++    if len(data) > limit:
++        raise UpdateError("The download is larger than expected.")
++    return data
++
++
++def newer_release(current: str, timeout: float = 5.0) -> Release | None:
++    """The latest published release if it is newer than `current`, else None.
++
++    Network and parsing problems also return None: the check must never get in the way.
++    """
++    try:
++        request = urllib.request.Request(
++            LATEST_URL,
++            headers={
++                "Accept": "application/vnd.github+json",
++                "User-Agent": f"AP-English-Patcher/{current}",
++            },
++        )
++        with urllib.request.urlopen(request, timeout=timeout) as response:
++            data = json.loads(response.read().decode("utf-8"))
++        return release_from_json(data, current)
++    except Exception:
++        return None
++
++
++def download_patch_data(
++    release: Release, current: str, target: Path = DOWNLOADED, timeout: float = 60.0
++) -> tuple[engine.PatchData, Path]:
++    """Download and verify the release's patch data.
++
++    Returns the loaded data and the downloaded file next to `target`; nothing replaces
++    the current data until keep_download() is called. Refused unless the SHA-256 matches
++    the published one and the file loads as patch data of the release's version.
++    """
++    if not release.has_data:
++        raise UpdateError(f"Patch {release.version} has no patch data to download.")
++    try:
++        listed = _get(release.hash_url, current, timeout, 4096).decode("ascii").split()
++        data = _get(release.data_url, current, timeout, MAX_DATA_BYTES)
++    except UpdateError:
++        raise
++    except Exception as e:
++        raise UpdateError(f"The download failed: {e}") from e
++    if not listed or not re.fullmatch(r"[0-9a-fA-F]{64}", listed[0]):
++        raise UpdateError("The published checksum could not be read.")
++    if hashlib.sha256(data).hexdigest() != listed[0].lower():
++        raise UpdateError("The downloaded patch data does not match its checksum.")
++    target.parent.mkdir(parents=True, exist_ok=True)
++    tmp = target.with_name(target.name + ".download")
++    tmp.write_bytes(data)
++    try:
++        patch = engine.load_patch_data(tmp)
++    except Exception as e:
++        tmp.unlink(missing_ok=True)
++        raise UpdateError(f"The downloaded patch data is damaged: {e}") from e
++    if parse_version(patch.version) != parse_version(release.version):
++        tmp.unlink(missing_ok=True)
++        raise UpdateError(
++            f"The download contains patch {patch.version}, not {release.version}."
++        )
++    return patch, tmp
++
++
++def keep_download(tmp: Path, target: Path = DOWNLOADED) -> None:
++    os.replace(tmp, target)
++
++
++def switch_patch_data(
++    game: Path | None,
++    old: engine.PatchData,
++    new: engine.PatchData,
++    tmp: Path,
++    *,
++    target: Path = DOWNLOADED,
++    progress=lambda _msg: None,
++    on_switched=lambda _patch: None,
++) -> str:
++    """Make `new` the patch data in use; reinstall it if the game has `old` installed.
++
++    New data cannot undo an older version's changes, so an installed patch is restored
++    with the old data first. Refused, with nothing changed, when the new data is for a
++    different game build than the installed game.
++    """
++    patched = False
++    if game is not None and engine.is_game_dir(engine.normalize_game_dir(game)):
++        game = engine.normalize_game_dir(game)
++        before, after = engine.inspect(game, old), engine.inspect(game, new)
++        if after.kind == "wrong_build" and before.kind != "wrong_build":
++            tmp.unlink(missing_ok=True)
++            raise UpdateError(
++                f"Patch {new.version} is for {new.game_label}, a different game "
++                "version than the one installed. Update the game first, then try again."
++            )
++        patched = before.kind in ("patched", "mixed")
++        if patched:
++            progress(f"Removing patch {old.version}...")
++            engine.restore(game, old)
++    keep_download(tmp, target)
++    on_switched(new)
++    if not patched:
++        return (
++            f"Patch {new.version} is ready. Click Install English Patch to install it."
++        )
++    progress(f"Installing patch {new.version}...")
++    try:
++        engine.install(game, new)
++    except engine.PatchError as e:
++        raise UpdateError(
++            f"Patch {new.version} was downloaded, but installing it failed: {e} "
++            "The game has the original Japanese text; click Install to try "
++            "again."
++        ) from e
++    return f"Updated to patch {new.version}."
++
++
++def best_patch_data(
++    bundled: engine.PatchData, downloaded: Path = DOWNLOADED
++) -> engine.PatchData:
++    """The downloaded patch data if newer than the built-in one, else the built-in."""
++    try:
++        saved = engine.load_patch_data(downloaded)
++    except Exception:
++        return bundled
++    return saved if is_newer(saved.version, bundled.version) else bundled
+-- 
+2.53.0.697.g625c4fb2daa
+

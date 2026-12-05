@@ -166,6 +166,7 @@ the inherited GE-Proton options below:
 - **NTE** launcher hiding
 - **HSR** and **GI** frame rate unlocks
 - **WuWa** `UserEngine.ini` console variables
+- **Azur Promilia** English text for the Japanese client
 
 See **[Anime-game specific fixes](GAMEFIXES.md)** for the full list.
 
