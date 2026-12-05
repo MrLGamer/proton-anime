@@ -1,0 +1,34 @@
+From 4184e94803b7c04ebb719c8ca826ea4d0bb1426b Mon Sep 17 00:00:00 2001
+From: MrLGamer <mrlgam3r@gmail.com>
+Date: Sat, 5 Dec 2026 19:30:26 +0100
+Subject: [PATCH] protonfixes: disable huge pages for Azur Promilia
+
+The engine commits and decommits a temporary block for every render command, and with transparent huge pages enabled the kernel cleared a 2 MB page for each of them.
+---
+ gamefixes-umu/umu-azurpromilia.py | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/gamefixes-umu/umu-azurpromilia.py b/gamefixes-umu/umu-azurpromilia.py
+index 1b1d957..82a6a01 100644
+--- a/gamefixes-umu/umu-azurpromilia.py
++++ b/gamefixes-umu/umu-azurpromilia.py
+@@ -1,12 +1,16 @@
+ """Azur Promilia"""
+ 
++import ctypes
+ import os
+ import sys
+ from pathlib import Path
+ 
+ from protonfixes import apenglish, util
+ 
++PR_SET_THP_DISABLE = 41
++
+ 
+ def main() -> None:
++    ctypes.CDLL(None).prctl(PR_SET_THP_DISABLE, *(ctypes.c_ulong(arg) for arg in (1, 0, 0, 0)))
+     enabled = os.environ.get('PROTON_AP_ENGLISH', '') not in {'', '0'}
+     apenglish.setup(Path(sys.argv[2]), util.protonprefix(), enabled)
+-- 
+2.53.0.697.g625c4fb2daa
+
