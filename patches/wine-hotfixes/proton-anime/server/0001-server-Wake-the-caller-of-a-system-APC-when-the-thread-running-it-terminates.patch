@@ -1,0 +1,103 @@
+From a647bc3e7fa9b762b34a7658df5195517bec08c9 Mon Sep 17 00:00:00 2001
+From: MrLGamer <mrlgam3r@gmail.com>
+Date: Sat, 5 Dec 2026 15:37:22 +0100
+Subject: [PATCH] server: Wake the caller of a system APC when the thread running it terminates
+
+The caller waited forever when the thread died after taking the APC and before returning its result.
+---
+ server/thread.c | 20 +++++++++++++++++++-
+ server/thread.h |  1 +
+ 2 files changed, 20 insertions(+), 1 deletion(-)
+
+diff --git a/server/thread.c b/server/thread.c
+index 554cab7..d9599b8 100644
+--- a/server/thread.c
++++ b/server/thread.c
+@@ -92,6 +92,8 @@ struct thread_apc
+     struct object      *owner;    /* object that queued this apc */
+     struct reserve     *reserve;  /* reserve object associated with apc object */
+     int                 executed; /* has it been executed by the client? */
++    int                 running;
++    int                 aborted;
+     union apc_call      call;     /* call arguments */
+     union apc_result    result;   /* call results once executed */
+ };
+@@ -448,6 +450,7 @@ static inline void init_thread_structure( struct thread *thread )
+     list_init( &thread->d3dkmt_mutexes );
+     list_init( &thread->system_apc );
+     list_init( &thread->user_apc );
++    list_init( &thread->running_apc );
+     list_init( &thread->kernel_object );
+ 
+     for (i = 0; i < MAX_INFLIGHT_FDS; i++)
+@@ -632,6 +635,7 @@ static void cleanup_thread( struct thread *thread )
+     }
+     clear_apc_queue( &thread->system_apc );
+     clear_apc_queue( &thread->user_apc );
++    clear_apc_queue( &thread->running_apc );
+     free( thread->req_data );
+     free( thread->reply_data );
+     if (thread->request_fd) release_object( thread->request_fd );
+@@ -746,6 +750,8 @@ static struct thread_apc *create_apc( struct object *owner, const union apc_call
+         apc->owner       = owner;
+         apc->reserve     = NULL;
+         apc->executed    = 0;
++        apc->running     = 0;
++        apc->aborted     = 0;
+         apc->result.type = APC_NONE;
+         if (owner) grab_object( owner );
+ 
+@@ -1597,6 +1603,8 @@ static void clear_apc_queue( struct list *queue )
+     {
+         struct thread_apc *apc = LIST_ENTRY( ptr, struct thread_apc, entry );
+         list_remove( &apc->entry );
++        apc->aborted = apc->running;
++        apc->running = 0;
+         apc->executed = 1;
+         signal_sync( apc->sync );
+         release_object( apc );
+@@ -2109,6 +2117,12 @@ DECL_HANDLER(select)
+     {
+         if (!(apc = (struct thread_apc *)get_handle_obj( current->process, req->prev_apc,
+                                                          0, &thread_apc_ops ))) return;
++        if (apc->running)
++        {
++            apc->running = 0;
++            list_remove( &apc->entry );
++            release_object( apc );
++        }
+         apc->result = *result;
+         apc->executed = 1;
+         if (apc->result.type == APC_CREATE_THREAD)  /* transfer the handle to the caller process */
+@@ -2138,6 +2152,9 @@ DECL_HANDLER(select)
+         if ((reply->apc_handle = alloc_handle( current->process, apc, SYNCHRONIZE, 0 )))
+         {
+             set_reply_data( &apc->call, sizeof(apc->call) );
++            apc->running = 1;
++            list_add_tail( &current->running_apc, &apc->entry );
++            grab_object( apc );
+         }
+         else
+         {
+@@ -2300,7 +2317,8 @@ DECL_HANDLER(get_apc_result)
+     if (!(apc = (struct thread_apc *)get_handle_obj( current->process, req->handle,
+                                                      0, &thread_apc_ops ))) return;
+ 
+-    if (apc->executed) reply->result = apc->result;
++    if (apc->aborted) set_error( STATUS_PROCESS_IS_TERMINATING );
++    else if (apc->executed) reply->result = apc->result;
+     else set_error( STATUS_PENDING );
+ 
+     /* close the handle directly to avoid an extra round-trip */
+diff --git a/server/thread.h b/server/thread.h
+index 54613b0..597f3c9 100644
+--- a/server/thread.h
++++ b/server/thread.h
+@@ -64,6 +64,7 @@ struct thread
+     struct thread_wait    *wait;          /* current wait condition if sleeping */
+     struct list            system_apc;    /* queue of system async procedure calls */
+     struct list            user_apc;      /* queue of user async procedure calls */
++    struct list            running_apc;
+     struct inflight_fd     inflight[MAX_INFLIGHT_FDS];  /* fds currently in flight */
+     unsigned int           error;         /* current error code */
+     union generic_request  req;           /* current request */
