@@ -91,6 +91,8 @@ def _route_umu_id():
         "ZenlessZoneZero.exe": "umu-zenlesszonezero",
         "BH3.exe": "umu-zenlesszonezero",
         "nikke_launcher.exe": "umu-nikke",
+        "AZUPRO_JP_Gamelauncher.exe": "umu-azurpromilia",
+        "AzurPromiliaJP.exe": "umu-azurpromilia",
     }.get(exe)
     # the official installer (nikkeminiloader_<token>.wg.intl.exe) spawns the launcher itself
     if exe.lower().startswith("nikkeminiloader"):
