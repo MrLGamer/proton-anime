@@ -68,7 +68,7 @@ only tested through Steam on an Ayn Odin 3.
 | Wuthering Waves            | Steam                       | ✅ | — |
 | Genshin Impact             | Steam (non-Steam game)      | ✅ | — |
 | Honkai: Star Rail          | Steam (non-Steam game)      | ✅ | — |
-| Zenless Zone Zero          | Steam                       | ⚠️ | Playable - Device sometimes shuts off when game is compiling shaders |
+| Zenless Zone Zero          | Steam                       | ✅ | — |
 | Honkai Impact 3rd          | Steam                       | ✅ | — |
 | Arknights: Endfield        | Steam                       | ✅ | — |
 | Punishing: Gray Raven      | Steam                       | ✅ | — |
