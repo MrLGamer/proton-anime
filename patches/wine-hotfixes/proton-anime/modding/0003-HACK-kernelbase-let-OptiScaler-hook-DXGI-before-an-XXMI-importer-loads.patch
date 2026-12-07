@@ -1,0 +1,94 @@
+From 55be9d48ad8598892649e2b9d57bc836719c6b0f Mon Sep 17 00:00:00 2001
+From: MrLGamer <mrlgam3r@gmail.com>
+Date: Mon, 7 Dec 2026 20:40:28 +0100
+Subject: [PATCH] HACK: kernelbase: let OptiScaler hook DXGI before an XXMI
+ importer loads
+
+XXMI Libs 1.4 wraps the Direct3D objects whose methods OptiScaler
+patches, so OptiScaler, the system d3d11.dll and one DXGI factory and
+adapter are set up before the importer is loaded.
+---
+ dlls/kernelbase/loader.c | 53 ++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 53 insertions(+)
+
+diff --git a/dlls/kernelbase/loader.c b/dlls/kernelbase/loader.c
+index 12069a8d..94b7f244 100644
+--- a/dlls/kernelbase/loader.c
++++ b/dlls/kernelbase/loader.c
+@@ -35,6 +35,9 @@
+ #include "wine/debug.h"
+ #include "wine/exception.h"
+ 
++#define COBJMACROS
++#include "dxgi.h"
++
+ WINE_DEFAULT_DEBUG_CHANNEL(module);
+ 
+ 
+@@ -740,6 +743,55 @@ static void loaddll_reshade_inject(LPCWSTR name)
+ }
+ 
+ 
++static DWORD optiscaler_prime_thread;
++
++static BOOL WINAPI prime_optiscaler( INIT_ONCE *once, void *param, void **context )
++{
++    static const GUID iid_factory1 = {0x770aae78,0xf26f,0x4dba,{0xa8,0x29,0x25,0x3c,0x83,0xd1,0xb3,0x87}};
++    HRESULT (WINAPI *create_factory)( REFIID, void ** );
++    WCHAR pathW[MAX_PATH] = {0};
++    IDXGIFactory1 *factory;
++    IDXGIAdapter1 *adapter;
++    HMODULE module;
++    UINT ret;
++
++    optiscaler_prime_thread = GetCurrentThreadId();
++    ret = GetSystemDirectoryW( pathW, ARRAY_SIZE(pathW) );
++    if (ret && ret + 11 < ARRAY_SIZE(pathW) && LoadLibraryW( param ) &&
++        LoadLibraryW( wcscat( pathW, L"\\d3d11.dll" ) ) && (module = LoadLibraryW( L"dxgi.dll" )) &&
++        (create_factory = (void *)GetProcAddress( module, "CreateDXGIFactory1" )))
++    {
++        FIXME( "HACK: XXMI: priming %s\n", debugstr_w(param) );
++        if (SUCCEEDED(create_factory( &iid_factory1, (void **)&factory )))
++        {
++            if (SUCCEEDED(IDXGIFactory1_EnumAdapters1( factory, 0, &adapter ))) IDXGIAdapter1_Release( adapter );
++            IDXGIFactory1_Release( factory );
++        }
++    }
++    optiscaler_prime_thread = 0;
++    return TRUE;
++}
++
++
++static void loaddll_optiscaler_prime(LPCWSTR name)
++{
++    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
++    WCHAR nameW[32] = {0};
++    LPCWSTR basename;
++    UINT ret;
++
++    basename = wcsrchr( name, L'\\' );
++    if (!basename) basename = wcsrchr( name, L'/' );
++    basename = basename ? basename + 1 : name;
++    if (wcsicmp( basename, L"d3d11.dll" )) return;
++
++    ret = GetEnvironmentVariableW( L"WINE_OPTISCALER_NAME", nameW, ARRAY_SIZE(nameW) );
++    if ( !ret || ret >= ARRAY_SIZE(nameW) ) return;
++    if (optiscaler_prime_thread == GetCurrentThreadId()) return;
++    InitOnceExecuteOnce( &once, prime_optiscaler, nameW, NULL );
++}
++
++
+ /***********************************************************************
+  *	LoadLibraryExW   (kernelbase.@)
+  */
+@@ -770,6 +822,7 @@ HMODULE WINAPI DECLSPEC_HOTPATCH LoadLibraryExW( LPCWSTR name, HANDLE file, DWOR
+         flags = (flags & ~(LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_APPLICATION_DIR |
+                            LOAD_LIBRARY_SEARCH_USER_DIRS | LOAD_LIBRARY_SEARCH_SYSTEM32 |
+                            LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)) | LOAD_WITH_ALTERED_SEARCH_PATH;
++        loaddll_optiscaler_prime( name );
+         loaddll_reshade_inject( name );
+     }
+     else if ( loaddll_reshade_hack(name, overrideW) )
+-- 
+2.53.0.697.g625c4fb2daa
+

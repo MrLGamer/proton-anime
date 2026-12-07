@@ -3,6 +3,7 @@
 
 modding/0001-HACK-kernelbase-redirect-d3d11-for-XXMI-model-importers.patch
 modding/0002-HACK-kernelbase-redirect-dxgi-for-ReShade.patch
+modding/0003-HACK-kernelbase-let-OptiScaler-hook-DXGI-before-an-XXMI-importer-loads.patch
 hsr/0001-HACK-wintrust-stub-catalog-checks-for-Honkai-StarRail.patch
 hsr/0002-HACK-ws2_32-block-first-connect-send-for-Honkai-StarRail.patch
 nte/0001-HACK-kernelbase-append-autoplay-to-NTE-launcher.patch
