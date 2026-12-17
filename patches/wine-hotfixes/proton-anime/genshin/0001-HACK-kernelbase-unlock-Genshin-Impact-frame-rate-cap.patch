@@ -8,13 +8,13 @@ it has to be located in memory and enforced for the whole session.
 With PROTON_GI_FPS=<n>, a thread pattern-scans the exe and rewrites
 the needed value once a second. Ported from TwintailTeam's KeqingUnlock.
 ---
- dlls/kernelbase/main.c | 90 ++++++++++++++++++++++++++++++++++++++++++
- 1 file changed, 90 insertions(+)
+ dlls/kernelbase/main.c | 97 ++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 97 insertions(+)
 
 diff --git a/dlls/kernelbase/main.c b/dlls/kernelbase/main.c
 --- a/dlls/kernelbase/main.c
 +++ b/dlls/kernelbase/main.c
-@@ -130,6 +130,95 @@
+@@ -130,6 +130,102 @@
      if ((thread = CreateThread( NULL, 0, nte_launcher_watchdog, NULL, 0, NULL ))) CloseHandle( thread );
  }
  
@@ -22,20 +22,33 @@ diff --git a/dlls/kernelbase/main.c b/dlls/kernelbase/main.c
 + * on every settings change; find it via the "mov ecx, 60; call setter"
 + * pattern and keep rewriting it from a background thread.
 + * Ported from TwintailTeam's KeqingUnlock. */
-+static const BYTE *genshin_find_pattern( const BYTE *start, SIZE_T size )
++static int *genshin_follow_setter( const BYTE *p )
 +{
-+    static const BYTE pat[] = { 0xb9, 0x3c, 0x00, 0x00, 0x00, 0xe8, 0x00, 0x00, 0x00, 0x00, 0x80 };
-+    static const BYTE msk[] = { 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1 };
-+    const BYTE *p, *end;
++    MEMORY_BASIC_INFORMATION mbi;
 +    unsigned int i;
 +
-+    if (size < sizeof(pat)) return NULL;
-+    end = start + size - sizeof(pat);
-+    for (p = start; p <= end; p++)
++    for (i = 0; i < 32; i++)
 +    {
-+        for (i = 0; i < sizeof(pat); i++) if (msk[i] && p[i] != pat[i]) break;
-+        if (i == sizeof(pat)) return p;
++        if (!VirtualQuery( p, &mbi, sizeof(mbi) ) || mbi.State != MEM_COMMIT ||
++            (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) ||
++            (SIZE_T)((const BYTE *)mbi.BaseAddress + mbi.RegionSize - p) < 6) return NULL;
++        if (p[0] == 0x89 && p[1] == 0x0d) return (int *)(p + 6 + *(const int *)(p + 2));
++        if (p[0] != 0xe8 && p[0] != 0xe9) return NULL;
++        p += 5 + *(const int *)(p + 1);
 +    }
++    return NULL;
++}
++
++static int *genshin_find_setter_call( const BYTE *start, SIZE_T size )
++{
++    const BYTE *p, *end;
++    int *addr;
++
++    if (size < 10) return NULL;
++    end = start + size - 10;
++    for (p = start; p <= end; p++)
++        if (p[0] == 0xb9 && *(const DWORD *)(p + 1) == 60 && p[5] == 0xe8 &&
++            (addr = genshin_follow_setter( p + 5 ))) return addr;
 +    return NULL;
 +}
 +
@@ -44,31 +57,25 @@ diff --git a/dlls/kernelbase/main.c b/dlls/kernelbase/main.c
 +    const BYTE *module = (const BYTE *)NtCurrentTeb()->Peb->ImageBaseAddress;
 +    const IMAGE_NT_HEADERS *nt = RtlImageNtHeader( (HMODULE)module );
 +    const IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION( nt );
-+    const BYTE *match = NULL, *p;
++    int *addr = NULL;
 +    unsigned int i;
 +
-+    for (i = 0; i < nt->FileHeader.NumberOfSections && !match; i++)
++    for (i = 0; i < nt->FileHeader.NumberOfSections && !addr; i++)
 +    {
 +        MEMORY_BASIC_INFORMATION mbi;
 +        const BYTE *ptr = module + sec[i].VirtualAddress;
 +        const BYTE *sec_end = ptr + max( sec[i].Misc.VirtualSize, sec[i].SizeOfRawData );
 +
 +        if (!(sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
-+        while (!match && ptr < sec_end && VirtualQuery( ptr, &mbi, sizeof(mbi) ))
++        while (!addr && ptr < sec_end && VirtualQuery( ptr, &mbi, sizeof(mbi) ))
 +        {
 +            const BYTE *region_end = min( (const BYTE *)mbi.BaseAddress + mbi.RegionSize, sec_end );
 +            if (mbi.State == MEM_COMMIT && !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
-+                match = genshin_find_pattern( ptr, region_end - ptr );
++                addr = genshin_find_setter_call( ptr, region_end - ptr );
 +            ptr = region_end;
 +        }
 +    }
-+    if (!match) return NULL;
-+
-+    p = match + 5;
-+    for (i = 0; i < 32 && (p[0] == 0xe8 || p[0] == 0xe9); i++)
-+        p += 5 + *(const int *)(p + 1);
-+    if (p[0] != 0x89 || p[1] != 0x0d) return NULL;
-+    return (int *)(p + 6 + *(const int *)(p + 2));
++    return addr;
 +}
 +
 +static DWORD WINAPI genshin_fps_thread( void *arg )
@@ -110,7 +117,7 @@ diff --git a/dlls/kernelbase/main.c b/dlls/kernelbase/main.c
  /***********************************************************************
   *           DllMain
   */
-@@ -144,6 +236,7 @@
+@@ -144,6 +243,7 @@
          enable_death_stranding_environment_audio();
          trace_death_stranding_environment_audio();
          nte_hide_launcher_init();
