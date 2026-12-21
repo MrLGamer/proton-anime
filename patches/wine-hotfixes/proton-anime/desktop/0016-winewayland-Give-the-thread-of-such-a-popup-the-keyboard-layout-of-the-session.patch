@@ -1,0 +1,81 @@
+From 8bfda705cfec94eb6a9bbbff6857d9fd1b1345f9 Mon Sep 17 00:00:00 2001
+From: MrLGamer <mrlgam3r@gmail.com>
+Date: Fri, 4 Dec 2026 23:51:32 +0100
+Subject: [PATCH] winewayland: Give the thread of such a popup the keyboard
+ layout of the session.
+
+The keys it gets are translated with the layout of its own thread, which
+never has the keyboard focus.
+---
+ dlls/winewayland.drv/wayland_keyboard.c | 17 ++++++++++++++---
+ dlls/winewayland.drv/wayland_surface.c  |  1 +
+ dlls/winewayland.drv/waylanddrv.h       |  1 +
+ 3 files changed, 16 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/winewayland.drv/wayland_keyboard.c b/dlls/winewayland.drv/wayland_keyboard.c
+index 6a47855..3f57cfa 100644
+--- a/dlls/winewayland.drv/wayland_keyboard.c
++++ b/dlls/winewayland.drv/wayland_keyboard.c
+@@ -832,6 +832,11 @@ void wayland_keyboard_sync_layout(HWND hwnd)
+     NtUserPostMessage(hwnd, WM_INPUTLANGCHANGEREQUEST, 0, (LPARAM)keyboard_hkl);
+ }
+ 
++void wayland_keyboard_post_layout(HWND hwnd)
++{
++    NtUserPostMessage(hwnd, WM_INPUTLANGCHANGEREQUEST, 0, (LPARAM)keyboard_hkl);
++}
++
+ static void set_current_xkb_group(xkb_layout_index_t xkb_group)
+ {
+     struct wayland_keyboard *keyboard = &process_wayland.keyboard;
+@@ -1188,14 +1193,20 @@ static void keyboard_handle_key(void *data, struct wl_keyboard *wl_keyboard,
+                                 uint32_t serial, uint32_t time, uint32_t key,
+                                 uint32_t state)
+ {
++    static HWND last_input_hwnd;
+     UINT scan = key2scan(key);
+     INPUT input = {0};
+-    HWND hwnd;
++    HWND hwnd, focused;
+ 
+     InterlockedExchange(&process_wayland.input_serial, serial);
+ 
+-    if (!(hwnd = wayland_keyboard_get_focused_hwnd())) return;
+-    hwnd = get_input_hwnd(hwnd);
++    if (!(focused = wayland_keyboard_get_focused_hwnd())) return;
++    hwnd = get_input_hwnd(focused);
++    if (hwnd != last_input_hwnd)
++    {
++        if (hwnd != focused) NtUserPostMessage(hwnd, WM_INPUTLANGCHANGEREQUEST, 0, (LPARAM)keyboard_hkl);
++        last_input_hwnd = hwnd;
++    }
+ 
+     TRACE_(key)("serial=%u hwnd=%p key=%d scan=%#x state=%#x\n", serial, hwnd, key, scan, state);
+ 
+diff --git a/dlls/winewayland.drv/wayland_surface.c b/dlls/winewayland.drv/wayland_surface.c
+index 00b900e..fa2775a 100644
+--- a/dlls/winewayland.drv/wayland_surface.c
++++ b/dlls/winewayland.drv/wayland_surface.c
+@@ -4079,6 +4079,7 @@ void wayland_surface_add_hosted_window(struct wayland_surface *surface, HWND hwn
+     wl_surface_set_input_region(hosted->wl_surface, NULL);
+     surface->restack_overlays = TRUE;
+     NtUserPostMessage(hwnd, WM_WAYLAND_EXPOSE, 0, 0);
++    wayland_keyboard_post_layout(hwnd);
+ }
+ 
+ BOOL wayland_surface_get_hosted_window_rect(struct wayland_surface *surface, HWND hwnd, RECT *rect)
+diff --git a/dlls/winewayland.drv/waylanddrv.h b/dlls/winewayland.drv/waylanddrv.h
+index 18bc332..1851ce5 100644
+--- a/dlls/winewayland.drv/waylanddrv.h
++++ b/dlls/winewayland.drv/waylanddrv.h
+@@ -674,6 +674,7 @@ BOOL wayland_surface_get_hosted_window_rect(struct wayland_surface *surface, HWN
+ void wayland_surface_restack_overlays(struct wayland_surface *surface);
+ void wayland_activate_host(HWND hwnd);
+ void wayland_keyboard_sync_layout(HWND hwnd);
++void wayland_keyboard_post_layout(HWND hwnd);
+ BOOL wayland_is_layer_menu_hwnd(HWND hwnd);
+ void wayland_set_layer_menu_hwnd(HWND hwnd);
+ void wayland_clear_layer_menu_hwnd(HWND hwnd);
+-- 
+2.53.0.697.g625c4fb2daa
+
