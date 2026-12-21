@@ -1,0 +1,28 @@
+From 30e2e32408875f3a47fe29a0d93678864dd0b7d2 Mon Sep 17 00:00:00 2001
+From: MrLGamer <mrlgam3r@gmail.com>
+Date: Fri, 4 Dec 2026 19:56:40 +0100
+Subject: [PATCH] winewayland: Use the toplevel that shows the owner as the
+ parent of a toplevel.
+
+A window whose owner is shown as a popup or subsurface had no parent and was
+stacked and placed like an unrelated window.
+---
+ dlls/winewayland.drv/wayland_surface.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/dlls/winewayland.drv/wayland_surface.c b/dlls/winewayland.drv/wayland_surface.c
+index 6f45ad3..60d2771 100644
+--- a/dlls/winewayland.drv/wayland_surface.c
++++ b/dlls/winewayland.drv/wayland_surface.c
+@@ -2466,7 +2466,7 @@ void wayland_surface_update_toplevel_parent(struct wayland_surface *surface)
+ 
+     TRACE("hwnd=%p owner=%p\n", surface->hwnd, surface->owner_hwnd);
+ 
+-    if ((owner_data = wayland_win_data_get(surface->owner_hwnd)))
++    if ((owner_data = wayland_win_data_get(wayland_get_host_hwnd(surface->owner_hwnd))))
+     {
+         if (!(owner_surface = owner_data->wayland_surface) ||
+             !wayland_surface_is_toplevel(owner_surface))
+-- 
+2.53.0.697.g625c4fb2daa
+

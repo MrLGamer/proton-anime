@@ -1,0 +1,101 @@
+From c88f20d30e52462ee26a55ac5e473f1d9fe1a93a Mon Sep 17 00:00:00 2001
+From: MrLGamer <mrlgam3r@gmail.com>
+Date: Mon, 21 Dec 2026 19:04:00 +0100
+Subject: [PATCH] winewayland: Show a translucent window that covers its owner
+ on the owner's surface.
+
+Such a window became a toplevel of its own, which the compositor placed
+where it wanted and backed with black when it was as large as the output.
+---
+ dlls/winewayland.drv/waylanddrv.h |  1 +
+ dlls/winewayland.drv/window.c     | 35 ++++++++++++++++++++++++++++++++++-
+ 2 files changed, 35 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/winewayland.drv/waylanddrv.h b/dlls/winewayland.drv/waylanddrv.h
+index e792f5e46dd..dc5748b6ffe 100644
+--- a/dlls/winewayland.drv/waylanddrv.h
++++ b/dlls/winewayland.drv/waylanddrv.h
+@@ -809,6 +809,7 @@ struct wayland_win_data
+     struct window_rects rects;
+     BOOL is_fullscreen;
+     BOOL managed;
++    BOOL overlay;
+     BOOL layered_attribs_set;
+     int ime_ref;
+     BOOL ime_enabled;
+diff --git a/dlls/winewayland.drv/window.c b/dlls/winewayland.drv/window.c
+index 56190224ba4..551d08248a3 100644
+--- a/dlls/winewayland.drv/window.c
++++ b/dlls/winewayland.drv/window.c
+@@ -724,6 +724,31 @@ static BOOL is_minimized_with_hidden_owner(HWND hwnd, DWORD style, DWORD exstyle
+     return !(NtUserGetWindowLongW(owner, GWL_STYLE) & WS_VISIBLE);
+ }
+ 
++static HWND get_overlay_host(HWND hwnd, const struct window_rects *rects)
++{
++    DWORD style = NtUserGetWindowLongW(hwnd, GWL_STYLE), flags;
++    HWND owner = NtUserGetWindowRelative(hwnd, GW_OWNER), host = NULL;
++    struct wayland_win_data *data;
++    struct wayland_surface *surface;
++
++    if (!owner || owner == hwnd || owner == NtUserGetDesktopWindow()) return NULL;
++    if (!(style & WS_POPUP) || (style & WS_CAPTION) == WS_CAPTION || (style & WS_THICKFRAME)) return NULL;
++    if ((DWORD)(ULONG_PTR)NtUserQueryWindow(owner, WindowProcess) != GetCurrentProcessId()) return NULL;
++    if (!(data = wayland_win_data_get(owner))) return NULL;
++
++    if ((surface = data->wayland_surface) && surface->role != WAYLAND_SURFACE_ROLE_NONE)
++    {
++        if (data->overlay) host = owner;
++        else if ((NtUserGetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) &&
++                 NtUserGetLayeredWindowAttributes(hwnd, NULL, NULL, &flags) && (flags & LWA_ALPHA) &&
++                 EqualRect(&rects->window, &data->rects.client))
++            host = owner;
++    }
++
++    wayland_win_data_release(data);
++    return host;
++}
++
+ static BOOL wayland_win_data_create_wayland_surface(struct wayland_win_data *data,
+                                                     struct wayland_surface *toplevel_surface,
+                                                     struct wayland_surface *owner_surface,
+@@ -1644,7 +1669,7 @@ void WAYLAND_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+                               const struct window_rects *new_rects, struct window_surface *surface)
+ {
+     HWND toplevel = NtUserGetAncestor(hwnd, GA_ROOT), owner = NULL, menu_popup_owner = NULL;
+-    HWND backing_parent, ancestor;
++    HWND backing_parent, overlay_host, ancestor;
+     struct wayland_surface *toplevel_surface = NULL, *owner_surface = NULL;
+     struct wayland_win_data *data, *toplevel_data, *owner_data;
+     BOOL managed, fullscreen = swp_flags & WINE_SWP_FULLSCREEN;
+@@ -1664,6 +1689,7 @@ void WAYLAND_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+     }
+ 
+     backing_parent = get_fullscreen_backing_parent(hwnd, insert_after, fullscreen);
++    overlay_host = backing_parent || !surface ? NULL : get_overlay_host(hwnd, new_rects);
+ 
+     /* Get the managed state with win_data unlocked, as is_window_managed
+      * may need to query win_data information about other HWNDs and thus
+@@ -1678,6 +1704,12 @@ void WAYLAND_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+         toplevel = backing_parent;
+         owner = NULL;
+     }
++    else if (overlay_host)
++    {
++        managed = FALSE;
++        toplevel = overlay_host;
++        owner = NULL;
++    }
+     else if ((tray_menu || notification) && surface && process_wayland.zwlr_layer_shell_v1)
+     {
+         managed = FALSE;
+@@ -1766,6 +1798,7 @@ void WAYLAND_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+     data->rects = *new_rects;
+     data->is_fullscreen = fullscreen;
+     data->managed = managed;
++    data->overlay = overlay_host && toplevel_surface;
+ 
+     if (!surface)
+     {
+-- 
+2.51.0
