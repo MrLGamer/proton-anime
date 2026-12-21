@@ -51,6 +51,8 @@ apply_patch_series() {
     apply_patch "../patches/dxvk/dxgi-auto-detect-hdr.patch"
     # StarCraft II: avoid GPU hangs with D3D9 constant buffer streaming on Navi 10 (#790, #845).
     apply_patch "../patches/dxvk/starcraft2-disable-constant-buffer-streaming-on-navi10.patch"
+    echo "DXVK: -PROTON-ANIME- do not initialize D3D9 textures created over application memory"
+    apply_patch "../patches/dxvk/d3d9-do-not-initialize-textures-created-over-an-imported-pointer.patch"
     popd
 
     pushd d7vk

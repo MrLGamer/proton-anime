@@ -1,0 +1,27 @@
+From ee5b9bdfdc031452b3d3694cc957187cd812870d Mon Sep 17 00:00:00 2001
+From: MrLGamer <mrlgam3r@gmail.com>
+Date: Fri, 04 Dec 2026 18:30:17 +0100
+Subject: [PATCH] [d3d9] Do not initialize textures created over an imported
+ pointer
+
+Initializing such a texture copied the application's memory onto itself, which crashes when that memory is read-only.
+---
+ src/d3d9/d3d9_initializer.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/d3d9/d3d9_initializer.cpp b/src/d3d9/d3d9_initializer.cpp
+index a998035..34f1b8f 100644
+--- a/src/d3d9/d3d9_initializer.cpp
++++ b/src/d3d9/d3d9_initializer.cpp
+@@ -57,7 +57,7 @@ namespace dxvk {
+     if (pTexture->GetImage() != nullptr)
+       InitDeviceLocalTexture(pTexture);
+ 
+-    if (mapPtr != nullptr) {
++    if (mapPtr != nullptr && pTexture->GetImportedPointer() == nullptr) {
+       InitHostVisibleTexture(pTexture, pInitialData, mapPtr);
+       pTexture->UnmapData();
+     }
+-- 
+2.51.0
+
