@@ -1,6 +1,6 @@
-From bd7ce3f43cfcc7b1a15ef069c3c316670d213f59 Mon Sep 17 00:00:00 2001
+From 2b09f2f55e18c214c522efe071a0fa60731ee99d Mon Sep 17 00:00:00 2001
 From: MrLGamer <mrlgam3r@gmail.com>
-Date: Wed, 02 Dec 2026 22:10:13 +0100
+Date: Mon, 21 Dec 2026 19:02:22 +0100
 Subject: [PATCH] winex11: Offset other-process client surfaces by the toplevel
  client origin
 
@@ -19,7 +19,7 @@ the owner and use it when the win_data lookup fails.
  2 files changed, 18 insertions(+)
 
 diff --git a/dlls/winex11.drv/init.c b/dlls/winex11.drv/init.c
-index 3bb88cc8451..ed44080098c 100644
+index a7c4356d2a5..8fd4e041457 100644
 --- a/dlls/winex11.drv/init.c
 +++ b/dlls/winex11.drv/init.c
 @@ -475,6 +475,10 @@ static void x11drv_client_surface_detach( struct client_surface *client )
@@ -51,15 +51,15 @@ index 3bb88cc8451..ed44080098c 100644
      if (!EqualRect( &content, &surface->client.content_rect ))
          TRACE( "client window %p/%lx, contents %s in %dx%d\n", hwnd, surface->window,
                 wine_dbgstr_rect( &content ), (int)size.cx, (int)size.cy );
-@@ -1046,6 +1054,7 @@ static void X11DRV_client_surface_present( struct client_surface *client, HDC hd
+@@ -1052,6 +1060,7 @@ static void X11DRV_client_surface_present( struct client_surface *client, HDC hd
      RECT rect_dst, rect;
      Drawable window;
      HRGN region;
 +    HANDLE offset;
  
      client_surface_update_geometry( hwnd, surface );
-     client_surface_update_offscreen( hwnd, surface );
-@@ -1105,6 +1114,8 @@ static void X11DRV_client_surface_present( struct client_surface *client, HDC hd
+     client_surface_update_offscreen( hwnd, surface, TRUE );
+@@ -1111,6 +1120,8 @@ static void X11DRV_client_surface_present( struct client_surface *client, HDC hd
                      data->rects.client.top - data->rects.visible.top );
          release_win_data( data );
      }
