@@ -1,0 +1,67 @@
+From 11f119b21d9322d2bc6d566fa2f0f9b2840d3584 Mon Sep 17 00:00:00 2001
+From: MrLGamer <mrlgam3r@gmail.com>
+Date: Tue, 29 Dec 2026 19:34:00 +0100
+Subject: [PATCH] win32u: Point stale external font entries at the loaded font
+
+A font entry left over from another host kept its dead path, so DirectWrite could not find the font.
+---
+ dlls/win32u/font.c | 27 ++++++++++++++++++---------
+ 1 file changed, 18 insertions(+), 9 deletions(-)
+
+diff --git a/dlls/win32u/font.c b/dlls/win32u/font.c
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -6600,8 +6600,9 @@
+ 
+ struct external_key
+ {
+-    struct list entry;
+-    WCHAR       value[LF_FULLFACESIZE + 12];
++    struct list           entry;
++    struct gdi_font_face *face;
++    WCHAR                 value[LF_FULLFACESIZE + 12];
+ };
+ 
+ static void update_external_font_keys(void)
+@@ -6642,23 +6643,31 @@
+                 free( path );
+                 continue;
+             }
+-            if (!(face->flags & ADDFONT_EXTERNAL_FONT))
+-            {
+-                free( path );
+-                continue;
+-            }
++            if (face->flags & ADDFONT_EXTERNAL_FONT) face = NULL;
+         }
+         if (tmp && !*tmp) *tmp = ' ';
+         if (!(key = malloc( sizeof(*key) ))) break;
+         lstrcpyW( key->value, value );
++        key->face = face;
+         list_add_tail( &external_keys, &key->entry );
+         free( path );
+     }
+ 
+     LIST_FOR_EACH_ENTRY_SAFE( key, next, &external_keys, struct external_key, entry )
+     {
+-        reg_delete_value( win9x_key, key->value );
+-        reg_delete_value( winnt_key, key->value );
++        if (key->face)
++        {
++            file = key->face->file;
++            if (file[0] == '\\' && file[5] == ':') file += ARRAYSIZE(nt_prefixW);
++            len = (lstrlenW(file) + 1) * sizeof(WCHAR);
++            set_reg_value( winnt_key, key->value, REG_SZ, file, len );
++            set_reg_value( win9x_key, key->value, REG_SZ, file, len );
++        }
++        else
++        {
++            reg_delete_value( win9x_key, key->value );
++            reg_delete_value( winnt_key, key->value );
++        }
+         reg_delete_value( hkey, key->value );
+         list_remove( &key->entry );
+         free( key );
+-- 
+2.51.0
+
