@@ -3084,6 +3084,12 @@ class Session:
 
         # Don't use wayland backend when WAYLAND_DISPLAY is not set
         if "wayland" in self.compat_config and "WAYLAND_DISPLAY" in self.env:
+            if os.environ.get("SteamAppId", 0) == "3513350":
+                if nonzero(self.env.get("DISABLE_WINE_WAYLAND_STEAM_OVERLAY_LAYER", "1")):
+                    self.env["DISABLE_WINE_WAYLAND_STEAM_OVERLAY_LAYER"] = "1"
+                else:
+                    del self.env["DISABLE_WINE_WAYLAND_STEAM_OVERLAY_LAYER"]
+
             # Make the temporary Steam overlay bridge discoverable only when
             # Steam actually injected its overlay and the X11 path remains
             # available. win32u bootstraps the selected layer for launchers.
